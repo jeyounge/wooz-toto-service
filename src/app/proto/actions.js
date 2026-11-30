@@ -3,7 +3,7 @@ import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
 import { TABLES } from '@/lib/tables';
 import { MODEL_VERSION } from '@/lib/proto/predict';
-import { comboOdds, validateSlip, slipModel } from '@/lib/proto/bets';
+import { comboOdds, validateSlip, slipModel, slipSignature, copyState, COPY_STAKE_DEFAULT } from '@/lib/proto/bets';
 
 /**
  * 내 배팅 기록 저장. 로그인 사용자 세션(anon key + 쿠키)으로 쓰므로 RLS가 본인 행만 허용한다 —
@@ -83,4 +83,34 @@ export async function setProtoBetPayout(id, payout) {
   if (error) return { ok: false, message: error.message };
   revalidatePath('/proto/my');
   return { ok: true };
+}
+
+/**
+ * "나도 배팅하기" — Claude 배팅(모의) 1장을 같은 게임·선택지·배당으로 내 배팅에 복사.
+ * 같은 회차에 같은 조합(slipSignature)이 이미 내 기록에 있으면 중복으로 보고 저장하지 않는다(더블클릭·재시도 안전).
+ * 킥오프가 지났거나 결과가 난 레그가 있으면 마감 — 결과를 보고 따라 사는 기록을 막는다.
+ */
+export async function copyBotBet(botBetId, stake = COPY_STAKE_DEFAULT) {
+  const s = await createClient();
+  const { data: { user } } = await s.auth.getUser();
+  if (!user) return { ok: false, message: '로그인 후 담을 수 있습니다.' };
+
+  const { data: bot, error } = await s.from(TABLES.protoBotBets)
+    .select(`id, round_id, legs:${TABLES.protoBotBetLegs}(game_id, pick_idx, odds, game:${TABLES.protoGames}(game_ts, result_idx))`)
+    .eq('id', Number(botBetId)).maybeSingle();
+  if (error) return { ok: false, message: `Claude 배팅 조회 실패: ${error.message}` };
+  if (!bot || !bot.legs?.length) return { ok: false, message: 'Claude 배팅을 찾을 수 없습니다.' };
+  if (copyState(bot) !== 'open') return { ok: false, message: '이미 시작했거나 결과가 난 게임이 있어 담을 수 없습니다.' };
+
+  const sig = slipSignature(bot.legs);
+  const { data: mine, error: mErr } = await s.from(TABLES.protoBets)
+    .select(`id, legs:${TABLES.protoBetLegs}(game_id, pick_idx)`)
+    .eq('user_id', user.id).eq('round_id', bot.round_id);
+  if (mErr) return { ok: false, message: failMsg(mErr) };
+  if ((mine || []).some((b) => slipSignature(b.legs) === sig)) return { ok: true, duplicate: true, message: '이미 내 배팅에 담긴 조합입니다.' };
+
+  return saveProtoBet({
+    roundId: bot.round_id, stake, note: `Claude 따라 배팅 #${bot.id}`,
+    legs: bot.legs.map((l) => ({ game_id: l.game_id, pick_idx: l.pick_idx, odds: Number(l.odds) })),
+  });
 }
