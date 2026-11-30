@@ -61,6 +61,33 @@ export function slipModel(legs, totalOdds) {
   return { prob, ev: prob * Number(totalOdds) };
 }
 
+/** "나도 배팅하기" 기본 금액 (사용자 스타일: 회차 10만원 한도 안에서 1만원 단위) */
+export const COPY_STAKE_DEFAULT = 10000;
+
+/**
+ * 슬립의 조합 서명 — 게임·선택지 쌍을 정렬해 이어 붙인 문자열. 같은 서명이면 같은 조합(중복 구매 판정용).
+ * @param {Array<{game_id:number|string, pick_idx:number|string}>} legs
+ */
+export function slipSignature(legs) {
+  return (legs || []).map((l) => `${Number(l.game_id)}:${Number(l.pick_idx)}`).sort().join(',');
+}
+
+/**
+ * Claude 슬립을 지금 따라 살 수 있는지. 레그 중 하나라도 결과가 났거나 킥오프가 지났으면 마감.
+ * @returns {'open'|'closed'}
+ */
+export function copyState(bet, now = Date.now()) {
+  const legs = bet?.legs || [];
+  if (!legs.length) return 'closed';
+  for (const l of legs) {
+    const g = l.game || {};
+    if (g.result_idx != null) return 'closed';
+    const ts = g.game_ts ? new Date(g.game_ts).getTime() : NaN;
+    if (!Number.isFinite(ts) || ts <= now) return 'closed';
+  }
+  return 'open';
+}
+
 /**
  * 슬립 1장 정산.
  * @param {{stake:number, total_odds:number, payout_actual?:number|null, legs:Array<{pick_idx:number, odds:number, game:{result_idx:number|null}}>}} bet

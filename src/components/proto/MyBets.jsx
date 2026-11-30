@@ -3,8 +3,8 @@ import { useMemo, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import ResponsibleNotice from '@/components/ResponsibleNotice';
-import { settleBet, summarizeBets } from '@/lib/proto/bets';
-import { deleteProtoBet, setProtoBetPayout } from '@/app/proto/actions';
+import { settleBet, summarizeBets, slipSignature, copyState, COPY_STAKE_DEFAULT } from '@/lib/proto/bets';
+import { deleteProtoBet, setProtoBetPayout, copyBotBet } from '@/app/proto/actions';
 import { BOT_RULES_TEXT, isOfflineBet } from '@/lib/proto/bot';
 
 const won = (x) => (x == null ? '-' : `${Math.round(x).toLocaleString('ko-KR')}원`);
@@ -62,7 +62,31 @@ function SummaryTable({ title, rows, keyLabel }) {
   );
 }
 
-function BetCard({ bet, readOnly = false }) {
+/** Claude 슬립 → 내 배팅 복사 버튼. 담았으면 '담음', 킥오프 지났으면 '마감'. */
+function CopyButton({ bet, copied }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const [done, setDone] = useState(false);
+  const [msg, setMsg] = useState('');
+  const open = copyState(bet) === 'open';
+  if (copied || done) return <span className="rounded border border-pine/30 bg-pine/10 px-2 py-0.5 text-[11px] font-semibold text-pine" title="내 배팅에 담긴 조합">✓ 담음</span>;
+  if (!open) return <span className="rounded border border-line px-2 py-0.5 text-[11px] text-sub" title="이미 시작했거나 결과가 난 게임이 있음">마감</span>;
+  const go = () => start(async () => {
+    const res = await copyBotBet(bet.id, COPY_STAKE_DEFAULT);
+    if (res?.ok) { setDone(true); router.refresh(); } else setMsg(res?.message || '담기 실패');
+  });
+  return (
+    <span className="flex items-center gap-1">
+      {msg && <span className="text-[10px] text-away">{msg}</span>}
+      <button onClick={go} disabled={pending} title={`같은 게임·선택지·배당으로 ${won(COPY_STAKE_DEFAULT)} 내 배팅에 기록 (기록용 — 실제 구매는 베트맨에서 직접)`}
+        className="rounded border border-pine bg-pine px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-pine/90 disabled:opacity-60">
+        {pending ? '담는 중…' : '나도 배팅하기'}
+      </button>
+    </span>
+  );
+}
+
+function BetCard({ bet, readOnly = false, copied = null }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [editPay, setEditPay] = useState(false);
@@ -81,6 +105,7 @@ function BetCard({ bet, readOnly = false }) {
         <span className="font-mono text-xs tabular-nums text-ink">{bet.legs.length}게임 · 배당 {Number(bet.total_odds).toFixed(2)} · {won(bet.stake)}</span>
         {ev != null && <span className={`font-mono text-[10px] ${ev >= 1 ? 'text-pine' : 'text-sub'}`} title="구매 시점 모델 확률 × 배당">기대 {ev.toFixed(2)} · 모델 {pct(Number(bet.model_prob), 0)}</span>}
         <span className={`ml-auto font-mono text-sm font-bold tabular-nums ${s.profit > 0 ? 'text-pine' : s.profit < 0 ? 'text-away' : 'text-sub'}`}>{s.status === 'pending' ? '대기' : signed(s.profit)}</span>
+        {copied != null && <CopyButton bet={bet} copied={copied} />}
       </div>
       <ul className="divide-y divide-line/50 px-3">
         {s.legs.map((l) => {
@@ -188,6 +213,8 @@ export default function MyBets({ bets, botBets = null }) {
   const botOnSum = useMemo(() => summarizeBets(botShown.filter((b) => !isOfflineBet(b))), [botShown]);
   const botOffSum = useMemo(() => summarizeBets(botShown.filter(isOfflineBet)), [botShown]);
   const t = sum.total;
+  // 내 배팅 조합 서명 — Claude 슬립과 같은 조합이 이미 있으면 '담음' 표시 (게임 id가 회차별이라 회차 구분 불필요)
+  const mySigs = useMemo(() => new Set(bets.map((b) => slipSignature(b.legs))), [bets]);
 
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 pt-24">
@@ -222,7 +249,7 @@ export default function MyBets({ bets, botBets = null }) {
       {view === 'bot' && bots.length > 0 ? (
         <section className="mt-4 space-y-3">
           {botShown.length === 0 && <div className="rounded-xl border border-line bg-card p-6 text-center text-sm text-sub">이 회차에는 아직 Claude가 산 슬립이 없습니다. (기준 미달이거나 예산이 아직 풀리지 않음)</div>}
-          {botShown.map((b) => <BetCard key={b.id} bet={b} readOnly />)}
+          {botShown.map((b) => <BetCard key={b.id} bet={b} readOnly copied={mySigs.has(slipSignature(b.legs))} />)}
         </section>
       ) : bets.length === 0 ? (
         <div className="mt-8 rounded-xl border border-line bg-card p-6 text-center text-sm text-sub">
