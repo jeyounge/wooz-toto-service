@@ -1,0 +1,60 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { planBotBets } from '../src/lib/proto/bot.js';
+import { encodeDeepReason, parseDeepReason, applyDeep, normVerdict, legKey, legMeaning } from '../src/lib/proto/deep.js';
+
+const NOW = Date.parse('2026-12-09T03:00:00Z'); // 수 12시 KST
+let seq = 1000;
+const g = (odds, prob) => { const id = ++seq; return { id, home: `H${id}`, away: `A${id}`, game_ts: new Date(NOW + 5 * 3600e3).toISOString(), result_idx: null, odds_w: odds, odds_d: 0, odds_l: 1.2, pred: { prob_source: 'espn', p_w: prob, p_d: 0, p_l: 1 - prob } }; };
+const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+
+test('reason 인코딩: 요약 + 심층분석 JSON 왕복, 예전 reason은 deep null', () => {
+  const r = encodeDeepReason('기본 · 2폴', { v: 1, matches: [{ key: 'a', form: '3승' }] });
+  const p = parseDeepReason(r);
+  assert.equal(p.summary, '기본 · 2폴'); assert.equal(p.deep.matches[0].form, '3승');
+  assert.deepEqual(parseDeepReason('기본 · 2폴'), { summary: '기본 · 2폴', deep: null });
+  assert.equal(parseDeepReason(null).summary, '');
+});
+
+test('normVerdict: 보정폭 ±8%p, 불리는 내리기만·유리는 올리기만·중립은 ±3%p', () => {
+  assert.equal(normVerdict({ stance: '유리', delta: 0.2 }).delta, 0.08);
+  assert.equal(normVerdict({ stance: '불리', delta: 0.05 }).delta, 0);
+  assert.equal(normVerdict({ stance: '중립', delta: -0.07 }).delta, -0.03);
+  assert.equal(normVerdict({ stance: '이상함' }).stance, '중립');
+});
+
+test('applyDeep: 보정 확률은 합 1 유지, 불리는 막는 집합에 들어간다', () => {
+  const a = { id: 1, pred: { p_w: 0.5, p_d: 0.25, p_l: 0.25 } };
+  const { games, blocked } = applyDeep([a], new Map([[legKey(1, 0), { stance: '유리', delta: 0.06 }], [legKey(1, 2), { stance: '불리', delta: 0 }]]));
+  close(games[0].pred.p_w, 0.56); close(games[0].pred.p_w + games[0].pred.p_d + games[0].pred.p_l, 1);
+  assert.ok(blocked.has('1:2')); assert.equal(a.pred.p_w, 0.5); // 원본 불변
+});
+
+test('planBotBets: blockedLegs에 든 레그는 후보에서 빠진다', () => {
+  const x = g(1.7, 0.56), y = g(1.75, 0.55), z = g(1.72, 0.555);
+  const all = planBotBets([x, y, z], { now: NOW });
+  assert.equal(all.bets.length, 1);
+  const used = all.bets[0].legs.map((l) => l.game_id);
+  const out = planBotBets([x, y, z], { now: NOW, blockedLegs: new Set([`${used[0]}:0`]) });
+  assert.ok(out.bets.every((b) => !b.legs.some((l) => l.game_id === used[0])));
+});
+
+test('요청 칸(tag): 3~4폴·전액 예산·이름표 붙은 슬립끼리만 예산을 센다', () => {
+  const gs = [g(1.5, 0.64), g(1.55, 0.62), g(1.6, 0.6), g(1.65, 0.58)];
+  const M = { label: 'UCL 예외', stake: 10000, oddsMin: 3, oddsMax: 15, minProb: 0.05 };
+  const policy = { tag: '요청 · UCL', fullCap: true, budget: 10000, minLegs: 3, maxLegs: 4, minEv: 0.7, modes: { normal: M, press: M, safe: M }, domestic: { stake: 10000, capShare: 0, minEv: 9 } };
+  const out = planBotBets(gs, { now: NOW, policy });
+  assert.equal(out.bets.length, 1);
+  assert.ok(out.bets[0].legs.length >= 3 && out.bets[0].reason.startsWith('요청 · UCL · '));
+  // 일반 칸이 이미 9만원을 써도 요청 칸 예산은 따로
+  const prev = [{ stake: 90000, reason: '기본 · 2폴', legs: [] }];
+  assert.equal(planBotBets(gs, { now: NOW, policy, prevBets: prev }).bets.length, 1);
+  // 같은 요청 칸에서 이미 1만원을 썼으면 더 안 산다
+  assert.equal(planBotBets(gs, { now: NOW, policy, prevBets: [{ stake: 10000, reason: '요청 · UCL · x', legs: [] }] }).bets.length, 0);
+});
+
+test('legMeaning: 1골 핸디 뜻풀이', () => {
+  const m = { bet_type_id: '4', handi: -1, home: '나폴리', away: '브뤼허', bet_name: '축구 핸디캡', txt_w: '승', txt_d: '무', txt_l: '패' };
+  assert.match(legMeaning(m, 2), /나폴리 못 이김/);
+  assert.match(legMeaning({ ...m, handi: 1 }, 0), /나폴리 안 짐/);
+});

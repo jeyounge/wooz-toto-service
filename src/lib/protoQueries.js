@@ -6,6 +6,7 @@ import { TABLES } from './tables.js';
 import { MODEL_VERSION } from './proto/predict.js';
 import { aggregateAccuracy } from './proto/accuracy.js';
 import { diagnose } from './proto/analysis.js';
+import { parseDeepReason } from './proto/deep.js';
 
 const GAME_COLS = `id, match_seq, sport_code, sport, league_code, league, league_short, home, away, game_ts, end_ts,
   bet_type_id, bet_type, bet_name, handi, txt_w, txt_d, txt_l, odds_w, odds_d, odds_l, bets_w, bets_d, bets_l,
@@ -37,7 +38,31 @@ export async function getProtoRoundDetail(gmTs) {
     games.push(...(data || []));
     if (!data || data.length < 1000) break;
   }
-  return { round, games: games.map(withPred) };
+  const deep = await roundDeepBets(s, round.id);
+  return { round, games: games.map(withPred).map((g) => (deep.has(g.id) ? { ...g, deep: deep.get(g.id) } : g)) };
+}
+
+/**
+ * 회차의 Claude 심층분석 슬립(reason에 ◈ 분석 포함) → game_id → {picks:[{pick_idx, stance, delta, why, bet_id, stake, total_odds}], match}
+ * 예측 화면은 그대로 두고, 실제 Claude가 산 레그만 ◈로 표시하기 위한 것. 0010 미적용·오류면 빈 Map.
+ */
+async function roundDeepBets(s, roundId) {
+  const out = new Map();
+  const { data, error } = await s.from(TABLES.protoBotBets)
+    .select(`id, stake, total_odds, reason, legs:${TABLES.protoBotBetLegs}(game_id, pick_idx)`).eq('round_id', roundId);
+  if (error || !data) return out;
+  for (const b of data) {
+    const { deep } = parseDeepReason(b.reason);
+    if (!deep) continue;
+    for (const l of b.legs || []) {
+      const m = (deep.matches || []).find((x) => (x.legs || []).some((v) => v.game_id === l.game_id)) || null;
+      const v = m?.legs?.find((x) => x.game_id === l.game_id && x.pick_idx === l.pick_idx) || {};
+      const cur = out.get(l.game_id) || { picks: [], match: m };
+      cur.picks.push({ pick_idx: l.pick_idx, stance: v.stance || '중립', delta: v.delta || 0, why: v.why || '', bet_id: b.id, stake: b.stake, total_odds: Number(b.total_odds) });
+      out.set(l.game_id, cur);
+    }
+  }
+  return out;
 }
 
 const withPred = (g) => { const { preds, ...rest } = g; return { ...rest, pred: (preds || []).find((p) => p.model_version === MODEL_VERSION) || null }; };
@@ -90,5 +115,5 @@ export async function getBotProtoBets() {
         game:${TABLES.protoGames}(match_seq, sport_code, league_short, league, home, away, game_ts, bet_type_id, bet_type, bet_name, handi, txt_w, txt_d, txt_l, result_idx, result_score))`)
     .order('placed_ts', { ascending: false }).limit(2000);
   if (error) return null;
-  return (data || []).map((b) => ({ ...b, payout_actual: null, note: b.reason, round_gm_ts: b.round?.gm_ts ?? null }));
+  return (data || []).map((b) => { const { summary, deep } = parseDeepReason(b.reason); return { ...b, reason: summary, payout_actual: null, note: summary, deep, round_gm_ts: b.round?.gm_ts ?? null }; });
 }

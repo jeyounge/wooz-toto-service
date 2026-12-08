@@ -7,12 +7,14 @@ import { TAGS, VERDICTS, verdictOf, roundRetro } from '@/lib/proto/retro';
 import BetSlip from '@/components/proto/BetSlip';
 import { recommendCombos } from '@/lib/proto/combos';
 import { contrarianIdx } from '@/lib/proto/analysis';
+import DeepPanel, { DEEP_MARK, DEEP_TEXT } from './DeepPanel';
 
 const SPORT_ORDER = ['SC', 'BK', 'VL', 'BS'];
 const SPORT_LABEL = { SC: '축구', BK: '농구', VL: '배구', BS: '야구' };
 const COL = ['text-home', 'text-draw', 'text-away'];
 const FILTERS = [
   { id: 'all', label: '전체' },
+  { id: 'deep', label: '◈ Claude 배팅', test: (g) => !!g.deep },
   { id: 'overheat', label: '국내과열', test: (g) => g.pred?.flags?.includes('국내과열') },
   { id: 'value', label: '가치(EV≥1)', test: (g) => g.pred?.flags?.includes('가치') },
   // 국내 배당 디빅만으로 만든 확률은 모든 선택지 EV가 같아(=환급률) 가치 판단이 안 된다 → 해외 확률이 있는 것만 후보
@@ -64,15 +66,16 @@ function OptionCell({ g, i, onPick, inSlip }) {
   const isPick = g.pred?.pick_idx === i;
   const isValue = g.pred?.value_idx === i && Number(g.pred?.value_ev) >= 0.95;
   const isContra = contrarianIdx(g) === i;
+  const deepPick = g.deep?.picks?.find((x) => x.pick_idx === i) || null; // Claude가 심층분석 후 실제로 산 선택지
   const decided = g.result_idx != null && g.result_idx !== 4;
   const isResult = decided && g.result_idx === i;
   const ring = isPick ? (decided ? (isResult ? 'ring-2 ring-pine bg-pine/10' : 'ring-2 ring-away/60 bg-away/5') : 'ring-2 ring-pine bg-pine/5') : isResult ? 'bg-paper' : '';
   return (
     <td className="px-1 py-1">
       <button type="button" onClick={() => onPick?.(g, i, odds)} title="눌러서 배팅 기록에 담기/빼기" aria-pressed={!!inSlip}
-        className={`block w-full rounded-lg px-2 py-1 text-left transition-colors hover:bg-pine/5 ${ring} ${inSlip ? 'outline outline-2 outline-offset-1 outline-draw' : ''}`}>
+        className={`block w-full rounded-lg px-2 py-1 text-left transition-colors hover:bg-pine/5 ${ring} ${inSlip ? 'outline outline-2 outline-offset-1 outline-draw' : ''} ${deepPick ? 'border-l-4 border-[#6D4AE0]' : ''}`}>
         <div className="flex items-baseline justify-between gap-1">
-          <span className={`text-xs font-bold ${COL[i]}`}>{txt}{isValue && <span className="ml-0.5 text-draw" title={`가치 픽 · 기대값 ${g.pred.value_ev}`}>★</span>}{isContra && <span className="ml-0.5 text-away" title="국내과열 반대(차선) — 실험 전략, 전략 장부에서 검증 중">◆</span>}{isResult && <span className="ml-0.5 text-ink">✓</span>}</span>
+          <span className={`text-xs font-bold ${COL[i]}`}>{txt}{isValue && <span className="ml-0.5 text-draw" title={`가치 픽 · 기대값 ${g.pred.value_ev}`}>★</span>}{isContra && <span className="ml-0.5 text-away" title="국내과열 반대(차선) — 실험 전략, 전략 장부에서 검증 중">◆</span>}{isResult && <span className="ml-0.5 text-ink">✓</span>}{deepPick && <span className={`ml-0.5 ${DEEP_TEXT}`} title={`Claude 심층분석 배팅 · ${deepPick.stance}${deepPick.why ? ` — ${deepPick.why}` : ''} · ${deepPick.total_odds}배 ${deepPick.stake.toLocaleString('ko-KR')}원`}>{DEEP_MARK}</span>}</span>
           <span className="font-mono text-xs tabular-nums text-ink">{odds.toFixed(2)}</span>
         </div>
         <div className="mt-0.5 flex justify-between gap-1 font-mono text-[10px] tabular-nums text-sub">
@@ -477,20 +480,27 @@ export default function ProtoBoard({ round, games, rounds, accuracy }) {
         <span>예측 <b className="text-ink">{stat.pred}</b></span>
         <span>결과확정 <b className="text-ink">{stat.settled}</b>{stat.settled === 0 && roundSettled > 0 && <span className="ml-1 font-sans text-[11px]">(회차 전체 {roundSettled})</span>}</span>
         <span>적중 <b className="text-ink">{stat.hit}</b> ({pct(stat.rate, 1)} · 예상 {pct(stat.exp, 1)})</span>
-        <span className="text-[11px]">테두리 = 예측 픽 · ★ = 가치 픽(기대값 0.95+) · ◆ = 과열 반대(실험) · ✓ = 결과 · 선택지를 누르면 배팅 기록에 담김</span>
+        <span className="text-[11px]">테두리 = 예측 픽 · ★ = 가치 픽(기대값 0.95+) · ◆ = 과열 반대(실험) · <span className={DEEP_TEXT}>◈ = Claude가 심층분석 후 실제로 산 선택지</span> · ✓ = 결과 · 선택지를 누르면 배팅 기록에 담김</span>
       </div>
 
       <div className="mt-4 space-y-3">
         {groups.length === 0 && <p className="py-10 text-center text-sm text-sub">조건에 맞는 게임이 없습니다.</p>}
         {groups.map((gs) => {
           const h = gs[0];
+          const deepG = gs.find((g) => g.deep?.match);
           return (
             <div key={`${h.home}|${h.away}|${h.game_ts}`} className="rounded-xl border border-line bg-card">
               <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
                 <span className="rounded bg-paper px-1.5 py-0.5 font-mono text-[10px] text-sub">{h.league_short || h.league}</span>
                 <span className="text-sm font-semibold text-ink">{h.home} <span className="font-normal text-sub">vs</span> {h.away}</span>
+                {deepG && <span className={`rounded bg-[#6D4AE0]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold ${DEEP_TEXT}`}>{DEEP_MARK} Claude 배팅</span>}
                 <span className="ml-auto font-mono text-[11px] text-sub">{fmtTs(h.game_ts)}</span>
               </div>
+              {deepG && (
+                <div className="border-b border-line px-3 py-2">
+                  <DeepPanel m={deepG.deep.match} compact pickText={(v) => { const g = gs.find((x) => x.id === v.game_id) || {}; return `${typeLabel(g)}${handiLabel(g)} ${[g.txt_w, g.txt_d, g.txt_l][v.pick_idx] || v.pick_idx}`; }} />
+                </div>
+              )}
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[560px]">
                   <tbody>

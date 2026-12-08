@@ -11,7 +11,7 @@ const g = (odds, prob) => base({ odds_w: odds, odds_d: 0, odds_l: 1.2, pred: { p
 /** 축구 1골 핸디: handi −1이면 홈이 강팀. p = [강팀2골, 1골차, 약자쪽] 순서를 선택지(승무패)에 맞춰 넣는다 */
 const hc = (handi, odds, p) => base({ sport_code: 'SC', bet_type_id: '4', handi, odds_w: odds[0], odds_d: odds[1], odds_l: odds[2], pred: { prob_source: 'espn', p_w: p[0], p_d: p[1], p_l: p[2] } });
 
-test('v6 BOT_ID', () => assert.equal(BOT_ID, 'claude-v6'));
+test('BOT_ID (v7 = v6 규칙 + 심층분석)', () => assert.equal(BOT_ID, 'claude-v7'));
 
 test('soccerGuardReason: 핸패 확률 55% 이상·강팀 2골 차는 막고, 55% 미만 핸패·1골 차·다른 종목은 통과', () => {
   const m = hc(-1, [3.6, 3.7, 1.63], [0.2, 0.2, 0.6]);
@@ -49,4 +49,10 @@ test('planBotBets v6: 22시에도 기준을 낮추지 않는다 (EV 0.84 슬립�
   const out = planBotBets([mk(1.5, 0.6), mk(1.65, 0.56)], { now: last });
   assert.equal(out.lastCall, true);
   assert.equal(out.bets.length, 0);
+});
+
+test('요청 예외 슬립(reason "요청 · …")은 회차 예산에서 빠지고, 그 경기만 다시 안 산다', async () => {
+  const { isRequestBet } = await import('../src/lib/proto/bot.js');
+  assert.equal(isRequestBet({ reason: '요청 · UCL 예외 · 3폴' }), true);
+  assert.equal(isRequestBet({ reason: '기본 · 2폴' }), false);
 });

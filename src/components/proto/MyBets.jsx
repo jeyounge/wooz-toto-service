@@ -6,6 +6,7 @@ import ResponsibleNotice from '@/components/ResponsibleNotice';
 import { settleBet, summarizeBets, slipSignature, copyState, COPY_STAKE_DEFAULT } from '@/lib/proto/bets';
 import { deleteProtoBet, setProtoBetPayout, copyBotBet } from '@/app/proto/actions';
 import { BOT_RULES_TEXT, isOfflineBet } from '@/lib/proto/bot';
+import DeepPanel, { DEEP_MARK, DEEP_TEXT, DEEP_BG } from './DeepPanel';
 
 const won = (x) => (x == null ? '-' : `${Math.round(x).toLocaleString('ko-KR')}원`);
 const signed = (x) => (x == null ? '-' : `${x > 0 ? '+' : ''}${Math.round(x).toLocaleString('ko-KR')}원`);
@@ -101,6 +102,7 @@ function BetCard({ bet, readOnly = false, copied = null }) {
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
         <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>{st.label}</span>
         <Link href={`/proto/${bet.round_gm_ts}`} className="font-mono text-[11px] text-sub hover:text-pine">{roundLabel(bet.round_gm_ts)}</Link>
+        {bet.deep && <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${DEEP_BG} ${DEEP_TEXT}`} title="배당으로 뽑은 후보를 Claude가 최근 경기·뉴스·결장자 등으로 심층분석한 뒤 산 슬립">{DEEP_MARK} 심층분석</span>}
         {readOnly && isOfflineBet(bet) && <span className="rounded bg-draw/10 px-1.5 py-0.5 text-[11px] font-semibold text-draw" title="주말 온라인 한도(10만원)를 넘는 몫 — 판매점 구매로 기록">오프라인 구매</span>}
         <span className="font-mono text-xs tabular-nums text-ink">{bet.legs.length}게임 · 배당 {Number(bet.total_odds).toFixed(2)} · {won(bet.stake)}</span>
         {ev != null && <span className={`font-mono text-[10px] ${ev >= 1 ? 'text-pine' : 'text-sub'}`} title="구매 시점 모델 확률 × 배당">기대 {ev.toFixed(2)} · 모델 {pct(Number(bet.model_prob), 0)}</span>}
@@ -122,6 +124,17 @@ function BetCard({ bet, readOnly = false, copied = null }) {
           );
         })}
       </ul>
+      {bet.deep && (
+        <details className="border-t border-line/60 px-3 py-1.5">
+          <summary className={`cursor-pointer text-[11px] font-semibold ${DEEP_TEXT}`}>{DEEP_MARK} 심층분석 보기 ({(bet.deep.matches || []).length}경기)</summary>
+          <div className="mt-1.5 space-y-1.5">
+            {(bet.deep.matches || []).map((m) => {
+              const gOf = (id) => (bet.legs.find((l) => l.game_id === id) || {}).game || {};
+              return <DeepPanel key={m.key} m={m} pickText={(v) => { const g = gOf(v.game_id); return `${String(g.bet_type || '').replace('일반 ', '')}${g.handi != null && Number(g.handi) !== 0 ? ` ${g.handi}` : ''} ${[g.txt_w, g.txt_d, g.txt_l][v.pick_idx] || v.pick_idx}`; }} />;
+            })}
+          </div>
+        </details>
+      )}
       <div className="flex flex-wrap items-center gap-2 border-t border-line/60 px-3 py-1.5 text-[11px] text-sub">
         <span>{fmtTs(bet.placed_ts)} {readOnly ? '자동 구매' : '기록'}</span>
         {bet.note && <span className="text-ink">· {bet.note}</span>}

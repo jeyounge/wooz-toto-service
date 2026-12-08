@@ -3,6 +3,8 @@
 //   인자 없으면: 발매 중 회차 + 결과 대기 경기가 남은 최근 회차를 자동 처리.
 //   PREDICT=0 이면 예측 갱신 생략, NOESPN=1 이면 해외 배당·경기 기록 생략, RETRO=0 이면 복기 생략, BOT=0 이면 Claude 배팅 생략.
 //   BOT_LEAGUE=남농월예 / BOT_SPORT=SC / BOT_UNTIL=2026-11-27T15:00+09:00 을 주면 이번 배치의 Claude 배팅 후보를 그 리그(league_short)·종목(sport_code)·킥오프 시각까지로 한정한다(요청 경기만 살 때).
+//   DEEP=0 이면 2단계 심층분석(claude -p) 없이 배당만으로 산다(기본: 심층분석 후 구매, 실패하면 그 배치는 안 삼).
+//   BOT_REQUEST="UCL 예외" 이면 요청 칸: 회차 예산과 별도로 BOT_REQUEST_STAKE(기본 1만원) 한 장, BOT_REQUEST_LEGS(기본 3-4)폴, '요청 · …' 표시.
 //   BOT_POOL=offline|online 이면 그 칸만 산다(기본 둘 다. 오프라인 칸은 금·토·일만 열림). BOT_DRY=1 이면 살 슬립을 로그로만 보여 주고 저장하지 않는다.
 // 원칙: 예측은 킥오프 전까지만 갱신하고 킥오프 후에는 동결 → 적중률이 사후 보정 없이 기록된다.
 import { readFileSync, appendFileSync, mkdirSync } from 'fs';
@@ -12,7 +14,9 @@ import { predictGame, devig, isHit, MODEL_VERSION } from '../src/lib/proto/predi
 import { matchExternal, matchEspnFinals, fetchMatchContext } from '../src/lib/proto/espn.js';
 import { classifyPred, rawScoreOf, verdictOf } from '../src/lib/proto/retro.js';
 import { isFirstHalf } from '../src/lib/proto/accuracy.js';
-import { planBotBets, isOfflineBet, BOT_ID } from '../src/lib/proto/bot.js';
+import { planBotBets, isOfflineBet, BOT_ID, BOT_POLICY } from '../src/lib/proto/bot.js';
+import { applyDeep, encodeDeepReason, parseDeepReason } from '../src/lib/proto/deep.js';
+import { deepAnalyze, verdictMap, matchKey } from './lib/deep-claude.mjs';
 import { buildDomesticCal } from '../src/lib/proto/domesticCal.js';
 import { harmonizePicks } from '../src/lib/proto/consistency.js';
 import { TABLES } from '../src/lib/tables.js';
@@ -146,7 +150,34 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
       && new Date(g.game_ts).getTime() <= until).map((g) => g.id))
     : null;
   const pools = BOT_POOL ? BOT_POOL.split(',') : undefined;
-  const plan = planBotBets(games, { now, prevBets: prevBets || [], domesticCal, onlyGameIds: only, pools });
+  const policy = requestPolicy();
+  const base = { now, prevBets: prevBets || [], domesticCal, onlyGameIds: only, pools, policy };
+  let plan = planBotBets(games, base);
+  if (process.env.DEEP !== '0' && plan.bets.length) {
+    // v7 2단계: 1차(배당) 슬립의 경기만 심층분석 → 불리 레그 막고 확률 보정 → 같은 규칙으로 다시. 새로 들어온 경기는 다시 분석(최대 3번)
+    const gOf = new Map(games.map((g) => [g.id, g]));
+    const legsOf = (p) => p.bets.flatMap((b) => b.legs.map((l) => ({ game: gOf.get(l.game_id), pick_idx: l.pick_idx, odds: l.odds, prob: l.model_prob })));
+    let analyses = new Map();
+    try {
+      for (let pass = 0; pass < 3 && plan.bets.length; pass++) {
+        const legs = legsOf(plan).filter((l) => !analyses.get(matchKey(l.game))?.legs?.some((v) => v.game_id === l.game.id && v.pick_idx === l.pick_idx));
+        if (!legs.length) break;
+        const got = await deepAnalyze(gmTs, legs, { now, log });
+        for (const [k, v] of got) analyses.set(k, v);
+        const adj = applyDeep(games, verdictMap(analyses));
+        plan = planBotBets(adj.games, { ...base, blockedLegs: adj.blocked });
+      }
+    } catch (e) {
+      log(`   ${gmTs} 심층분석 실패 → 이번 배치는 사지 않음: ${e.message}`); process.exitCode = 1;
+      plan = { ...plan, bets: [] };
+    }
+    // 분석이 안 된 레그가 남은 슬립은 사지 않는다. 산 슬립에는 경기별 분석을 reason 뒤에 붙인다.
+    const vm = verdictMap(analyses);
+    plan.bets = plan.bets.filter((b) => b.legs.every((l) => vm.has(`${l.game_id}:${l.pick_idx}`))).map((b) => {
+      const matches = [...new Set(b.legs.map((l) => matchKey(gOf.get(l.game_id))))].map((k) => analyses.get(k));
+      return { ...b, reason: encodeDeepReason(`${b.reason} · 심층분석`, { v: 1, matches }) };
+    });
+  }
   for (const s of process.env.BOT_DRY === '1' ? [] : plan.bets) {
     const { data: bet, error: e1 } = await db.from(TABLES.protoBotBets)
       .insert({ bot: BOT_ID, round_id: roundId, stake: s.stake, total_odds: s.total_odds, model_prob: s.model_prob, reason: s.reason })
@@ -164,12 +195,25 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
   const gOf = new Map(games.map((g) => [g.id, g]));
   const kst = (t) => new Date(new Date(t).getTime() + 9 * 3600e3).toISOString().slice(5, 16).replace('T', ' ');
   for (const s of plan.bets) {
-    log(`     ${s.stake.toLocaleString('ko-KR')}원 ${s.total_odds}배 · ${s.reason}`);
+    const pr = parseDeepReason(s.reason);
+    log(`     ${s.stake.toLocaleString('ko-KR')}원 ${s.total_odds}배 · ${pr.summary}`);
+    for (const m of pr.deep?.matches || []) log(`       ◈ ${m.home} vs ${m.away}: ${m.summary} ${(m.legs || []).map((v) => `[${v.pick_idx}:${v.stance}${v.delta ? ` ${v.delta > 0 ? '+' : ''}${Math.round(v.delta * 100)}%p` : ''}]`).join(' ')}`);
     for (const l of s.legs) {
       const g = gOf.get(l.game_id);
       log(`       - ${kst(g.game_ts)} ${g.league_short} ${g.home} vs ${g.away} ${g.bet_name || ''}${g.handi ? ` ${g.handi}` : ''} → ${[g.txt_w, g.txt_d, g.txt_l][l.pick_idx] || l.pick_idx} ${l.odds} (${Math.round(l.model_prob * 100)}%)`);
     }
   }
+}
+
+/** BOT_REQUEST가 있으면 요청 칸 정책(회차 예산과 별도, 3~4폴, 해외 확률만), 없으면 기본 정책 */
+function requestPolicy() {
+  const label = process.env.BOT_REQUEST;
+  if (!label) return BOT_POLICY;
+  const stake = Number(process.env.BOT_REQUEST_STAKE || 10000);
+  const [minLegs, maxLegs] = String(process.env.BOT_REQUEST_LEGS || '3-4').split('-').map(Number);
+  const M = { label: `${minLegs}~${maxLegs || minLegs}폴`, stake, oddsMin: Number(process.env.BOT_REQUEST_ODDS_MIN || 3), oddsMax: Number(process.env.BOT_REQUEST_ODDS_MAX || 15), minProb: 0.05 };
+  return { ...BOT_POLICY, tag: `요청 · ${label}`, fullCap: true, budget: stake, minLegs, maxLegs: maxLegs || minLegs, minEv: Number(process.env.BOT_REQUEST_MIN_EV || 0.7),
+    modes: { normal: M, press: M, safe: M }, domestic: { ...BOT_POLICY.domestic, capShare: 0 } };
 }
 
 /** 국내배당 보정표: DB의 결과 확정 게임 전체(배당 구간 → 실제 적중률). 배치당 한 번만 읽는다. */
