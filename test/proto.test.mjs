@@ -157,3 +157,13 @@ test('typeLabel: 전반전 마켓 구분', async () => {
   assert.equal(typeLabel({ bet_type: '일반 정수핸디캡', bet_name: '축구 핸디캡' }), '정수핸디캡');
   assert.equal(isFirstHalf({}), false);
 });
+
+test('1골 핸디 분할(스프레드 없음): 강팀 1골 차 비율은 실측식 oneGoalShare (국내 비율 아님)', async () => {
+  const { oneGoalShare } = await import('../src/lib/proto/predict.js');
+  close(oneGoalShare(0.5), 0.575); close(oneGoalShare(0.9), 0.25); close(oneGoalShare(0.2), 0.75);
+  const ext = { p1x2: [0.6, 0.24, 0.16] };
+  const m = externalProbs({ bet_type_id: '4', handi: -1 }, ext, [0.7, 0.2, 0.1]); // 국내 비율이면 1골 차 0.6×0.22
+  close(m.p[1], 0.6 * 0.49); close(m.p[0], 0.6 * 0.51); close(m.p[2], 0.4);
+  const p = externalProbs({ bet_type_id: '4', handi: 1 }, { p1x2: [0.16, 0.24, 0.6] }, [0.1, 0.2, 0.7]);
+  close(p.p[1], 0.6 * 0.49); close(p.p[2], 0.6 * 0.51); close(p.p[0], 0.4);
+});

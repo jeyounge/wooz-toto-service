@@ -4,7 +4,8 @@
  * 토토 승무패 분석에서 검증한 원칙을 그대로 옮긴다.
  *  - 확률 우선순위: 해외 배당 디빅 > 국내 배당 디빅 (배당은 가격, 구매 쏠림은 아님)
  *  - 1골 핸디는 해외 승무패만으로 정확히 계산된다: 홈 -1 '패' = 홈 못 이김(무+원정승), 홈 +1 '승' = 홈 안 짐(홈승+무)
- *    2골 차 확률은 해외 ±1.5 스프레드가 있을 때만 쓰고, 없으면 국내 배당 비율로 나눈다.
+ *    2골 차 확률은 해외 ±1.5 스프레드가 있을 때만 쓰고, 없으면 실측식 oneGoalShare로 나눈다
+ *    (2026-12-08: 국내 배당 비율은 '강팀 딱 1골 차 승'을 평균 8%p 과소평가 — 축구 ±1 핸디 강팀 승 244건 실측 51.6% vs 국내 43.6%).
  *  - 국내 과열 정배(구매 비중 - 확률 ≥ 15%p)는 붕괴 위험 플래그 (토토 최근 사례: 격차 ≥16%p 정배 6개 중 4개 붕괴)
  *  - 적중 예측(pick) = 최고 확률, 가치 픽(value) = 국내배당 × 확률 최고 (확률 20% 이상만)
  *  - 농구(NBA): 해외 스프레드·토탈 라인을 정규분포로 옮겨 베트맨의 다른 기준점 핸디·언오버 확률을 만든다
@@ -77,6 +78,16 @@ export function basketballProbs(g, ext) {
 const norm = (p) => { const s = p[0] + p[1] + p[2]; return s > 0 ? p.map((x) => x / s) : p; };
 
 /**
+ * 강팀이 이겼을 때 '딱 1골 차'일 비율 (축구 정수핸디 ±1, 스프레드 없을 때).
+ * 140~145회차 축구 ±1 핸디 강팀 승 244건 실측: 강팀 승 확률 <45% → 68%, 45~55% → 56%, 55~65% → 47%, 65%+ → 36%.
+ * 앞쪽 절반 회차로 맞춘 식(1.00 - 0.85·p)이 뒤쪽 절반에서 국내 배당 비율보다 잘 맞았다(로그우도 -91.8 vs -94.9).
+ * @param {number} pStrong 강팀 승 확률(1X2)
+ */
+export function oneGoalShare(pStrong) {
+  return Math.min(0.75, Math.max(0.25, 1 - 0.85 * pStrong));
+}
+
+/**
  * 해외 정보로 이 게임의 확률을 만든다. 못 만들면 null.
  * @param {{bet_type_id:string, handi:number|null}} g
  * @param {{p1x2?:number[], pML?:number[], spread?:{line:number, pHome:number}}} ext
@@ -101,14 +112,14 @@ export function externalProbs(g, ext, dom) {
   if (t === '4' && h === -1) {
     const pL = D + A; // 홈 못 이김 (정확)
     if (home2 != null) return { p: [home2, Math.max(H - home2, 0), pL], source: 'espn_spread' };
-    const r = dom[0] + dom[1] > 0 ? dom[0] / (dom[0] + dom[1]) : 0.5;
-    return { p: [H * r, H * (1 - r), pL], source: 'espn' };
+    const r1 = oneGoalShare(H); // 1골 차 비율 (실측식)
+    return { p: [H * (1 - r1), H * r1, pL], source: 'espn' };
   }
   if (t === '4' && h === 1) {
     const pW = H + D; // 홈 안 짐 (정확)
     if (away2 != null) return { p: [pW, Math.max(A - away2, 0), away2], source: 'espn_spread' };
-    const r = dom[1] + dom[2] > 0 ? dom[1] / (dom[1] + dom[2]) : 0.5;
-    return { p: [pW, A * r, A * (1 - r)], source: 'espn' };
+    const r1 = oneGoalShare(A); // 1골 차 비율 (실측식)
+    return { p: [pW, A * r1, A * (1 - r1)], source: 'espn' };
   }
   return null;
 }

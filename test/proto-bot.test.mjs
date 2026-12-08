@@ -65,13 +65,14 @@ test('planBotBets: 나눠 쓰기 상한을 넘지 않고, 경기는 한 번만',
   assert.equal(new Set(ids).size, ids.length);
 });
 
-test('planBotBets: 적중 후엔 저배당(≤2.6)에 3만원, 낙첨 후엔 확률 42% 이상만', () => {
+test('planBotBets (v2~v5, modeSwitch): 적중 후엔 저배당(≤2.6)에 3만원, 낙첨 후엔 확률 42% 이상만', () => {
+  const policy = { modeSwitch: true };
   const done = { home: 'x', away: 'y', game_ts: inH(-3) };
   const legs = [g(1.4, 0.75), g(1.45, 0.72), g(1.9, 0.5), g(1.95, 0.49)];
-  const won = planBotBets(legs, { now: NOW, prevBets: [prev(20000, [[done, 0]])] });
+  const won = planBotBets(legs, { now: NOW, policy, prevBets: [prev(20000, [[done, 0]])] });
   assert.equal(won.mode, 'press');
   assert.ok(won.bets.length >= 1 && won.bets.every((s) => s.stake === 30000 && s.total_odds <= 2.6));
-  const lost = planBotBets(legs, { now: NOW, prevBets: [prev(20000, [[done, 2]])] });
+  const lost = planBotBets(legs, { now: NOW, policy, prevBets: [prev(20000, [[done, 2]])] });
   assert.equal(lost.mode, 'safe');
   assert.ok(lost.bets.length >= 1 && lost.bets.every((s) => s.model_prob >= 0.42 && s.stake === 20000));
 });

@@ -42,6 +42,17 @@
  *      3만원 · 조합 배당 3.0~6.0 · 적중확률 ≥ 17% · EV ≥ 0.88(마감 소진 0.82) · 해외 확률 레그만(국내 레그 EV ≈ 0.87~0.90은
  *      금액을 올리기엔 정보가 약함) · 무 레그 허용. 예산 풀림은 온라인과 같은 비율. 경기 중복은 두 칸을 합쳐 막는다.
  *  ※ 배당을 올려도 레그 EV가 같으면 기대 회수율은 그대로고 적중률만 내려간다(분산↑). 적중률이 좋았던 건 표본 10장 남짓이라 운 몫이 크다.
+ *
+ * 규칙 v6 (2026-12-08, 140~145회차 53장 복기 + 축구 확정 게임 376·382개 검증. 사용자 지적: "핸패를 너무 고집한다")
+ *  13) 모드 전환 폐지: 적중 후 증액(press)·낙첨 후 확률 우선(safe) 15장이 ROI −45%(3장 적중). 직전 결과는 다음 경기와
+ *      무관하고, 두 모드가 확률 42%+ 레그를 요구해 아래 14)의 '고확률 핸패'로 몰았다. 항상 기본 모드.
+ *  14) 축구 1골 핸디 가드:
+ *      - 약자쪽(홈 −1 '패' = 강팀 못 이김, 홈 +1 '승' = 약팀 안 짐)은 모델 확률 55% 이상이면 사지 않는다.
+ *        이 구간 106경기 적중 51.9%(모델 59.6%) 회수 80%, 같은 경기 강팀 일반 승은 48.1% 회수 102%.
+ *        봇 핸패 레그 42개 적중 45%(모델 56%), 오답 23개 중 16개가 '강팀이 딱 1골 차로 이김'.
+ *      - 강팀 2골 차 이상(홈 −1 '승', 홈 +1 '패')은 사지 않는다: 모델 31.6% vs 실제 25.8%, 회수 67%.
+ *        1골 차 승을 국내 비율로 나눠 과소평가(모델 22.2% vs 실제 27.7%)한 탓.
+ *  15) 마감 소진 폐지: 22시에 기준을 EV 0.80까지 낮춰 채운 8장이 ROI −66%. 기준 미달이면 예산을 남긴다.
  */
 import { comboCandidates } from './combos.js';
 import { comboOdds, settleBet } from './bets.js';
@@ -49,8 +60,11 @@ import { comboOdds, settleBet } from './bets.js';
 const DOM_TAG = '국내포함';
 const OFF_TAG = '오프라인 구매';
 
-export const BOT_ID = 'claude-v5';
+export const BOT_ID = 'claude-v6';
 export const BOT_POLICY = Object.freeze({
+  modeSwitch: false,   // v6: 직전 결과로 press/safe 전환하지 않음 (true = v2~v5 동작)
+  lastCallFill: false, // v6: 22시 마감 소진(기준 낮춰 채우기) 안 함 (true = v4~v5 동작)
+  soccerGuard: { weakMaxProb: 0.55, noStrong2: true }, // v6: 축구 1골 핸디 가드 (null = 끔)
   budget: 100000,   // 회차 예산(원)
   step: 10000,      // 금액 단위(원)
   horizonH: 24,     // 레그 후보·예산 풀림 기준 시간
@@ -95,6 +109,22 @@ export function botMode(prevBets = []) {
   return last === 'won' ? 'press' : last === 'lost' ? 'safe' : 'normal';
 }
 
+/**
+ * v6 축구 1골 핸디 가드: 이 레그를 사면 안 되면 사유 문자열, 괜찮으면 null.
+ * 축구 정수핸디(bet_type_id '4') ±1에서 핸디를 준 쪽 = 강팀(국내 배당 기준).
+ *  - 약자쪽(강팀 못 이김 / 약팀 안 짐) 확률 ≥ weakMaxProb → 'weak'
+ *  - 강팀 2골 차 이상 → 'strong2'
+ */
+export function soccerGuardReason(leg, guard = BOT_POLICY.soccerGuard) {
+  const g = leg?.game;
+  if (!guard || !g || g.sport_code !== 'SC' || String(g.bet_type_id) !== '4' || Math.abs(Number(g.handi)) !== 1) return null;
+  const h = Number(g.handi);
+  const weakIdx = h < 0 ? 2 : 0, strongIdx = 2 - weakIdx;
+  if (leg.pick_idx === weakIdx && Number(leg.prob) >= guard.weakMaxProb) return 'weak';
+  if (guard.noStrong2 && leg.pick_idx === strongIdx) return 'strong2';
+  return null;
+}
+
 /** 나눠 쓰기 상한: 회차 게임 중 now+horizonH 안에 시작하는 비율만큼 예산을 푼다 (step 단위 내림). */
 export function spendCap(games, { now = Date.now(), policy = BOT_POLICY } = {}) {
   const ts = games.map((g) => new Date(g.game_ts).getTime()).filter(Number.isFinite);
@@ -130,12 +160,13 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
   const W = P.weekend;
   const sum = (bs) => bs.reduce((a, b) => a + Number(b.stake), 0);
   const onBets = prevBets.filter((b) => !isOfflineBet(b)), offBets = prevBets.filter(isOfflineBet);
-  const mode = botMode(onBets); // 온라인 칸 모드는 온라인 슬립 결과로만
+  const mode = P.modeSwitch ? botMode(onBets) : 'normal'; // 온라인 칸 모드는 온라인 슬립 결과로만
   const spent = sum(onBets);
   const cap = Math.min(spendCap(games, { now, policy: P }), P.budget);
   const used = new Set(prevBets.flatMap((b) => (b.legs || []).map((l) => l.game && matchKeyOf(l.game)).filter(Boolean)));
   const domSpent = onBets.filter((b) => String(b.reason || '').startsWith(DOM_TAG)).reduce((a, b) => a + Number(b.stake), 0);
   const win = buyWindow(now, P);
+  const fill = win.lastCall && !!P.lastCallFill; // 마감 소진(기준 낮춰 채우기)은 v6부터 끔
   const weekend = !!W && isWeekendBuy(now, P);
   const offCap = weekend ? Math.min(spendCap(games, { now, policy: { ...P, budget: W.budget } }), W.budget) : 0;
   const offSpent = sum(offBets);
@@ -149,9 +180,10 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
   const slipsFor = ({ drawOk, withDomestic, accept }) => {
     const lead = { now: now + P.minLeadMin * 60e3, minEv: P.legMinEv, minProb: P.legMinProb, drawMinProb: drawOk ? P.draw.legMinProb : P.legMinProb };
     const pool = near.filter((g) => !used.has(matchKeyOf(g)));
+    const ok = (l) => !soccerGuardReason(l, P.soccerGuard); // v6: 상위 N개를 자르기 전에 거른다
     const cands = [
-      ...comboCandidates(pool, { ...lead, perMatch: P.perMatch }).slice(0, P.maxCands),
-      ...(withDomestic && domesticCal ? comboCandidates(pool.filter((g) => g.pred?.prob_source === 'domestic'), { ...lead, domesticCal, perMatch: P.domPerMatch }).slice(0, P.domMaxCands) : []),
+      ...comboCandidates(pool, { ...lead, perMatch: P.perMatch }).filter(ok).slice(0, P.maxCands),
+      ...(withDomestic && domesticCal ? comboCandidates(pool.filter((g) => g.pred?.prob_source === 'domestic'), { ...lead, domesticCal, perMatch: P.domPerMatch }).filter(ok).slice(0, P.domMaxCands) : []),
     ];
     const slips = [];
     const consider = (legs) => {
@@ -200,10 +232,10 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
   let room = cap - spent;
   let domRoom = Math.floor((P.budget * P.domestic.capShare) / P.step) * P.step - domSpent;
   if (pools.includes('online') && room >= P.step) {
-    const minEv = win.lastCall ? P.lastCall.minEv : P.minEv;
-    const domMinEv = win.lastCall ? P.lastCall.domMinEv : P.domestic.minEv;
+    const minEv = fill ? P.lastCall.minEv : P.minEv;
+    const domMinEv = fill ? P.lastCall.domMinEv : P.domestic.minEv;
     // 마감 소진(22시)인데 현재 모드(press/safe)로 못 채우면 기본 모드 범위로 한 번 더 — 회차 예산을 남기지 않게
-    const passes = win.lastCall && mode !== 'normal' ? [mode, 'normal'] : [mode];
+    const passes = fill && mode !== 'normal' ? [mode, 'normal'] : [mode];
     for (const pm of passes) {
       if (room < P.step) break;
       const M = P.modes[pm];
@@ -218,7 +250,7 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
         const limit = s.domestic ? Math.min(r, domRoom) : r;
         const stake = Math.min(s.domestic ? P.domestic.stake : M.stake, Math.floor(limit / P.step) * P.step);
         return stake < P.step ? (s.domestic ? 0 : null) : stake;
-      }, (s) => `${s.domestic ? `${DOM_TAG} · ` : ''}${win.lastCall ? '마감 소진 · ' : ''}${s.draw ? '무 포함 · ' : ''}${M.label}`,
+      }, (s) => `${s.domestic ? `${DOM_TAG} · ` : ''}${fill ? '마감 소진 · ' : ''}${s.draw ? '무 포함 · ' : ''}${M.label}`,
       (s, stake) => { if (s.domestic) domRoom -= stake; });
     }
   }
@@ -226,18 +258,18 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
   // ---- 주말 오프라인 칸 (금·토·일 +10만원: 배당·금액을 올린 슬립, 해외 확률만) ----
   const offRoom = offCap - offSpent;
   if (weekend && pools.includes('offline') && offRoom >= P.step) {
-    const minEv = win.lastCall ? W.lastCallMinEv : W.minEv;
+    const minEv = fill ? W.lastCallMinEv : W.minEv;
     const slips = slipsFor({
       drawOk: true,
       withDomestic: false,
       accept: (s) => !s.domestic && s.odds >= W.oddsMin && s.odds <= W.oddsMax && s.prob >= W.minProb && s.ev >= minEv,
     });
     buy(slips, offRoom, (s, r) => Math.min(W.stake, Math.floor(r / P.step) * P.step),
-      (s) => `${OFF_TAG} · ${win.lastCall ? '마감 소진 · ' : ''}${s.draw ? '무 포함 · ' : ''}${W.label}`);
+      (s) => `${OFF_TAG} · ${fill ? '마감 소진 · ' : ''}${s.draw ? '무 포함 · ' : ''}${W.label}`);
   }
   out.offline.spent = offSpent + out.bets.filter(isOfflineBet).reduce((a, b) => a + b.stake, 0);
   return out;
 }
 
 /** 화면 안내용 규칙 요약 (UI와 규칙을 한 곳에서 관리) */
-export const BOT_RULES_TEXT = `회차당 10만원을 회차 진행에 맞춰 나눠 씁니다(24시간 안에 시작하는 게임 비율만큼 예산이 풀림). 베트맨처럼 매일 23시까지만 사고, 22시 배치에서 그때까지 풀린 예산을 기준을 조금 낮춰 채웁니다. 2·3폴만 사고(단폴 없음), 해외 확률 슬립은 기대 회수율 ${BOT_POLICY.minEv} 이상만 삽니다. 해외 배당이 없는 게임은 국내배당을 우리 기록(배당 구간별 실제 적중률)으로 보정해 '국내포함' 슬립으로 1만원씩, 회차 예산의 ${Math.round(BOT_POLICY.domestic.capShare * 100)}%까지만 삽니다. 무는 확률 22%부터 후보로 보고, 무가 끼면 배당 5배까지 삽니다. 직전 슬립이 적중하면 저배당(1.8~2.6)에 3만원으로 늘리고, 낙첨하면 적중확률 42% 이상인 슬립만 삽니다. 주말(금·토·일)에는 온라인 10만원과 별도로 '오프라인 구매' 10만원을 더 씁니다: ${BOT_POLICY.weekend.stake / 10000}만원씩, 조합 배당 ${BOT_POLICY.weekend.oddsMin.toFixed(1)}~${BOT_POLICY.weekend.oddsMax.toFixed(1)}배, 해외 확률 게임만. 실제 구매가 아닌 모의 기록입니다.`;
+export const BOT_RULES_TEXT = `회차당 10만원을 회차 진행에 맞춰 나눠 씁니다(24시간 안에 시작하는 게임 비율만큼 예산이 풀림). 베트맨처럼 매일 23시까지만 사고, 기준에 맞는 조합이 없으면 예산을 남깁니다(억지로 채우지 않음). 2·3폴만 사고(단폴 없음), 해외 확률 슬립은 기대 회수율 ${BOT_POLICY.minEv} 이상만 삽니다. 해외 배당이 없는 게임은 국내배당을 우리 기록(배당 구간별 실제 적중률)으로 보정해 '국내포함' 슬립으로 1만원씩, 회차 예산의 ${Math.round(BOT_POLICY.domestic.capShare * 100)}%까지만 삽니다. 무는 확률 22%부터 후보로 보고, 무가 끼면 배당 5배까지 삽니다. 직전 결과와 상관없이 늘 같은 기준(2만원, 조합 배당 2.0~3.5)으로 삽니다. 축구 1골 핸디에서는 '강팀 못 이김(핸패)' 확률이 55% 이상인 경우와 '강팀 2골 차 이상 승'은 사지 않습니다(우리 기록에서 강팀이 딱 1골 차로 이기는 경우가 모델보다 많았음). 주말(금·토·일)에는 온라인 10만원과 별도로 '오프라인 구매' 10만원을 더 씁니다: ${BOT_POLICY.weekend.stake / 10000}만원씩, 조합 배당 ${BOT_POLICY.weekend.oddsMin.toFixed(1)}~${BOT_POLICY.weekend.oddsMax.toFixed(1)}배, 해외 확률 게임만. 실제 구매가 아닌 모의 기록입니다.`;

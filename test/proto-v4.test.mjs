@@ -72,13 +72,14 @@ const g = (odds, prob, now, h = 5, extra = {}) => ({
   odds_w: odds, odds_d: 0, odds_l: 1.2, pred: { prob_source: 'espn', p_w: prob, p_d: 0, p_l: 1 - prob }, ...extra,
 });
 
-test('planBotBets v4: 23시 이후엔 안 사고, 22시엔 EV 0.80까지 낮춰 상한을 채운다', () => {
+test('planBotBets v4 (lastCallFill): 23시 이후엔 안 사고, 22시엔 EV 0.80까지 낮춰 상한을 채운다', () => {
+  const policy = { lastCallFill: true };
   const night = kst('2026-11-27T23:30:00'), eve = kst('2026-11-27T20:00:00'), last = kst('2026-11-27T22:10:00');
   const mk = (now) => [g(1.5, 0.6, now), g(1.65, 0.56, now)]; // 2.5 · 33.6% · EV 0.84
-  const closed = planBotBets(mk(night), { now: night });
+  const closed = planBotBets(mk(night), { now: night, policy });
   assert.equal(closed.closed, true); assert.equal(closed.bets.length, 0);
-  assert.equal(planBotBets(mk(eve), { now: eve }).bets.length, 0);
-  const lc = planBotBets(mk(last), { now: last });
+  assert.equal(planBotBets(mk(eve), { now: eve, policy }).bets.length, 0);
+  const lc = planBotBets(mk(last), { now: last, policy });
   assert.equal(lc.lastCall, true); assert.equal(lc.bets.length, 1);
   assert.ok(lc.bets[0].reason.includes('마감 소진'));
 });
@@ -95,16 +96,17 @@ test('planBotBets v4: 무(확률 22~30%)도 레그 후보, 무 포함 슬립은 
   assert.ok(out.bets[0].reason.includes('무 포함'));
 });
 
-test('planBotBets v4: 마감 소진 때 press 모드로 못 채우면 기본 모드 범위로 한 번 더', () => {
+test('planBotBets v4 (modeSwitch+lastCallFill): 마감 소진 때 press 모드로 못 채우면 기본 모드 범위로 한 번 더', () => {
+  const policy = { modeSwitch: true, lastCallFill: true };
   const last = kst('2026-11-27T22:10:00');
   const done = { home: 'x', away: 'y', game_ts: new Date(last - 3 * 3600e3).toISOString(), result_idx: 0 };
   const prev = [{ stake: 10000, total_odds: 2.5, legs: [{ pick_idx: 0, odds: 1.6, game: done }] }]; // 적중 → press
   const gs2 = [g(1.7, 0.56, last), g(1.75, 0.55, last)]; // 3.0 · 30.8% · EV 0.92: press 배당 2.6 초과, 기본은 통과
-  const out = planBotBets(gs2, { now: last, prevBets: prev });
+  const out = planBotBets(gs2, { now: last, prevBets: prev, policy });
   assert.equal(out.mode, 'press');
   assert.equal(out.bets.length, 1);
   assert.ok(out.bets[0].reason.includes('기본'));
   const day = kst('2026-11-27T15:00:00');
   // 평소엔 press 그대로 (금요일이라 열리는 v5 주말 오프라인 칸은 빼고 본다)
-  assert.equal(planBotBets([g(1.7, 0.56, day), g(1.75, 0.55, day)], { now: day, prevBets: prev, pools: ['online'] }).bets.length, 0);
+  assert.equal(planBotBets([g(1.7, 0.56, day), g(1.75, 0.55, day)], { now: day, prevBets: prev, pools: ['online'], policy }).bets.length, 0);
 });
