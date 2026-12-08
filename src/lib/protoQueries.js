@@ -38,8 +38,29 @@ export async function getProtoRoundDetail(gmTs) {
     games.push(...(data || []));
     if (!data || data.length < 1000) break;
   }
-  const deep = await roundDeepBets(s, round.id);
-  return { round, games: games.map(withPred).map((g) => (deep.has(g.id) ? { ...g, deep: deep.get(g.id) } : g)) };
+  const [deep, skipped] = await Promise.all([roundDeepBets(s, round.id), roundDeepSkipped(s, round.id)]);
+  return {
+    round,
+    games: games.map(withPred).map((g) => ({ ...g, ...(deep.has(g.id) ? { deep: deep.get(g.id) } : {}), ...(skipped.has(g.id) ? { deepSkip: skipped.get(g.id) } : {}) })),
+  };
+}
+
+/**
+ * 0011 proto_deep: 심층분석은 했지만 Claude 슬립에 안 들어간 레그 → game_id → {picks:[{pick_idx, stance, delta, why, odds, model_prob}], match}
+ * (산 레그는 roundDeepBets가 ◈로 따로 표시). 0011 미적용·오류면 빈 Map.
+ */
+async function roundDeepSkipped(s, roundId) {
+  const out = new Map();
+  const { data, error } = await s.from(TABLES.protoDeep)
+    .select('game_id, pick_idx, odds, model_prob, stance, delta, why, match, bought').eq('round_id', roundId).eq('bought', false);
+  if (error || !data) return out;
+  for (const r of data) {
+    const cur = out.get(r.game_id) || { picks: [], match: null };
+    cur.picks.push({ pick_idx: r.pick_idx, stance: r.stance, delta: Number(r.delta) || 0, why: r.why || '', odds: r.odds, model_prob: r.model_prob });
+    if (r.match) cur.match = { ...r.match, legs: [...(cur.match?.legs || []), { game_id: r.game_id, pick_idx: r.pick_idx, stance: r.stance, delta: Number(r.delta) || 0, why: r.why || '' }] };
+    out.set(r.game_id, cur);
+  }
+  return out;
 }
 
 /**

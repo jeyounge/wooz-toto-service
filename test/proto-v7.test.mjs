@@ -58,3 +58,11 @@ test('legMeaning: 1골 핸디 뜻풀이', () => {
   assert.match(legMeaning(m, 2), /나폴리 못 이김/);
   assert.match(legMeaning({ ...m, handi: 1 }, 0), /나폴리 안 짐/);
 });
+
+test('deepRows: 캐시 → proto_deep 행 (이 회차 게임만, 산 레그는 bought)', async () => {
+  const { deepRows } = await import('../src/lib/proto/deep.js');
+  const cache = { k1: { key: 'k1', home: 'A', away: 'B', ts: 0, form: 'f', legs: [{ game_id: 1, pick_idx: 0, stance: '유리', delta: 0.05, why: 'w', odds: 1.8, prob: 0.5 }, { game_id: 9, pick_idx: 2, stance: '중립', delta: 0 }] } };
+  const rows = deepRows(cache, { roundId: 7, gameIds: new Set([1]), bought: new Set(['1:0']), bot: 'claude-v7' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].bought, true); assert.equal(rows[0].match.form, 'f'); assert.equal(rows[0].model_prob, 0.5); assert.equal(rows[0].round_id, 7);
+});

@@ -33,4 +33,5 @@ export const TABLES = {
   protoBetLegs: t('proto_bet_legs'),
   protoBotBets: t('proto_bot_bets'),
   protoBotBetLegs: t('proto_bot_bet_legs'),
+  protoDeep: t('proto_deep'), // 0011 Claude 심층분석 기록(산 레그·뺀 레그)
 };

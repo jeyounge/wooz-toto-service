@@ -2,16 +2,20 @@
 export const DEEP_MARK = '◈';
 export const DEEP_TEXT = 'text-[#6D4AE0]';
 export const DEEP_BG = 'bg-[#6D4AE0]/10';
+// 분석했지만 Claude 배팅에서 뺀 후보 (복기 비교용)
+export const SKIP_MARK = '◇';
+export const SKIP_TEXT = 'text-[#0E7490]';
+export const SKIP_BG = 'bg-[#0E7490]/10';
 const ROWS = [['form', '최근 경기'], ['news', '뉴스'], ['absences', '결장자'], ['motivation', '동기부여'], ['derby', '더비'], ['h2h', '상대전적']];
 const STANCE_CLS = { 유리: 'bg-pine/10 text-pine', 중립: 'bg-paper text-sub', 불리: 'bg-away/10 text-away' };
 
 /** m: 경기 분석 1건, pickText(v): 레그 판정 → 선택지 이름 */
-export default function DeepPanel({ m, pickText, compact = false }) {
+export default function DeepPanel({ m, pickText, compact = false, skipped = false }) {
   if (!m) return null;
   return (
-    <div className={`rounded-lg border border-[#6D4AE0]/30 ${DEEP_BG} px-3 py-2 text-[11px] leading-relaxed text-ink`}>
+    <div className={`rounded-lg border ${skipped ? `border-[#0E7490]/30 ${SKIP_BG}` : `border-[#6D4AE0]/30 ${DEEP_BG}`} px-3 py-2 text-[11px] leading-relaxed text-ink`}>
       <div className="flex flex-wrap items-baseline gap-2">
-        <span className={`font-semibold ${DEEP_TEXT}`}>{DEEP_MARK} Claude 심층분석</span>
+        <span className={`font-semibold ${skipped ? SKIP_TEXT : DEEP_TEXT}`}>{skipped ? `${SKIP_MARK} Claude 심층분석 · 배팅 제외` : `${DEEP_MARK} Claude 심층분석`}</span>
         {!compact && <span className="text-sub">{m.home} vs {m.away}</span>}
         {m.summary && <span className="text-ink">{m.summary}</span>}
       </div>

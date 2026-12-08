@@ -74,7 +74,7 @@ function extractJson(text) {
 }
 
 const cachePath = (gmTs) => new URL(`${gmTs}.json`, DEEP_DIR);
-function loadCache(gmTs) { try { return JSON.parse(readFileSync(cachePath(gmTs), 'utf8')); } catch { return {}; } }
+export function loadCache(gmTs) { try { return JSON.parse(readFileSync(cachePath(gmTs), 'utf8')); } catch { return {}; } }
 function saveCache(gmTs, c) { mkdirSync(DEEP_DIR, { recursive: true }); writeFileSync(cachePath(gmTs), JSON.stringify(c, null, 1)); }
 
 /**
@@ -106,7 +106,10 @@ export async function deepAnalyze(gmTs, legs, { now = Date.now(), log } = {}) {
         key: want.key, home: want.game.home, away: want.game.away, ts: now,
         form: m.form || '정보 부족', news: m.news || '정보 부족', absences: m.absences || '정보 부족', motivation: m.motivation || '정보 부족',
         derby: m.derby || '정보 부족', h2h: m.h2h || '정보 부족', summary: m.summary || '', sources: (m.sources || []).filter((u) => /^https?:\/\//.test(u)).slice(0, 4),
-        legs: (m.legs || []).map((v) => ({ game_id: Number(v.game_id), pick_idx: Number(v.pick_idx), ...normVerdict(v) })),
+        legs: (m.legs || []).map((v) => {
+          const src = want.legs.find((l) => l.game.id === Number(v.game_id) && l.pick_idx === Number(v.pick_idx));
+          return { game_id: Number(v.game_id), pick_idx: Number(v.pick_idx), ...normVerdict(v), odds: src?.odds ?? null, prob: src?.prob ?? null };
+        }),
       };
     }
     saveCache(gmTs, cache);

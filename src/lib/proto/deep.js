@@ -64,6 +64,26 @@ export function applyDeep(games, verdicts) {
   return { games: out, blocked };
 }
 
+/**
+ * 캐시(경기별 분석) → proto_deep 행. bought = 이 회차 Claude 슬립에 든 'game_id:pick_idx' 집합.
+ * 이 회차 게임(gameIds)의 레그만 만든다.
+ */
+export function deepRows(cache, { roundId, gameIds, bought, bot }) {
+  const rows = [];
+  for (const m of Object.values(cache || {})) {
+    const { legs = [], ts, key, ...match } = m;
+    for (const v of legs) {
+      if (!gameIds.has(v.game_id)) continue;
+      rows.push({
+        round_id: roundId, game_id: v.game_id, pick_idx: v.pick_idx, odds: v.odds ?? null, model_prob: v.prob ?? null,
+        stance: v.stance, delta: v.delta || 0, why: v.why || null, match: { key, ...match },
+        bought: bought.has(legKey(v.game_id, v.pick_idx)), bot, analyzed_ts: new Date(ts || Date.now()).toISOString(),
+      });
+    }
+  }
+  return rows;
+}
+
 /** 이 선택지가 실제로 무슨 뜻인지 (프롬프트·화면용). 핸디는 홈에 적용된다. */
 export function legMeaning(g, i) {
   const txt = [g.txt_w, g.txt_d, g.txt_l][i] || ['승', '무', '패'][i];
