@@ -39,6 +39,14 @@ test('planBotBets: blockedLegs에 든 레그는 후보에서 빠진다', () => {
   assert.ok(out.bets.every((b) => !b.legs.some((l) => l.game_id === used[0])));
 });
 
+test('홀짝(bet_type_id 9)은 일반·요청 칸 모두 후보에서 빠진다', () => {
+  const x = { ...g(1.8, 0.56), bet_type_id: '9' }, y = { ...g(1.8, 0.56), bet_type_id: '9' }, z = g(1.72, 0.555), w = g(1.75, 0.55);
+  const out = planBotBets([x, y, z, w], { now: NOW });
+  assert.ok(out.bets.length >= 1);
+  assert.ok(out.bets.every((b) => b.legs.every((l) => l.game_id !== x.id && l.game_id !== y.id)));
+  assert.equal(planBotBets([x, y], { now: NOW }).bets.length, 0);
+});
+
 test('요청 칸(tag): 3~4폴·전액 예산·이름표 붙은 슬립끼리만 예산을 센다', () => {
   const gs = [g(1.5, 0.64), g(1.55, 0.62), g(1.6, 0.6), g(1.65, 0.58)];
   const M = { label: 'UCL 예외', stake: 10000, oddsMin: 3, oddsMax: 15, minProb: 0.05 };
