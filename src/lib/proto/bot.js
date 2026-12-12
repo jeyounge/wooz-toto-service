@@ -53,6 +53,17 @@
  *      - 강팀 2골 차 이상(홈 −1 '승', 홈 +1 '패')은 사지 않는다: 모델 31.6% vs 실제 25.8%, 회수 67%.
  *        1골 차 승을 국내 비율로 나눠 과소평가(모델 22.2% vs 실제 27.7%)한 탓.
  *  15) 마감 소진 폐지: 22시에 기준을 EV 0.80까지 낮춰 채운 8장이 ROI −66%. 기준 미달이면 예산을 남긴다.
+ *
+ * 규칙 v8 (2026-12-12, 사용자 지적: "킥오프 23시간 전에 산다 — 심층분석 뒤 변수가 생긴다", "왜 2폴만 사나, 1.1 극정배 + 핸무만")
+ *  16) 마감 직전 구매: 게임마다 구매 마감 = 킥오프 − minLeadMin, 그 시각이 23시~06시(베트맨 발매 중단)면 직전 23시.
+ *      그 마감 buyLeadH시간 전부터만 후보 → 심층분석(뉴스·결장)과 킥오프 사이 간격을 베트맨 한계 안에서 최소로.
+ *      v7은 24시간 안 게임을 06시부터 사서 평균 15~20시간 전에 샀다. 요청 칸(사용자가 지금 사 달라는 것)은 예외.
+ *  17) 레그 배당 하한 legMinOdds 1.25: 1.05~1.11 소수핸디 정배(국내 보정 확률 81~84%)를 핸무 4배에 붙여 조합 배당만 맞추던
+ *      '패딩 레그'를 뺀다. 배당은 거의 안 올리면서 16~19% 낙첨 위험만 더한다.
+ *  18) 2~4폴 자유: 조합 배당 2.0~6.0 · 적중확률 ≥ 17%. 정렬·기준을 슬립 EV가 아니라 레그당 EV(EV^(1/폴수))로 바꾼다.
+ *      레그 EV가 1 미만이면 폴을 더할수록 슬립 EV가 곱으로 줄어 v2~v7은 항상 2폴이 1등이었다(구조적 2폴 고집).
+ *      대신 3폴 이상은 모든 레그 확률 ≥ multiLegMinProb(50%)여야 한다 — 확률 높은 레그끼리만 늘린다(무·역배는 2폴에서만).
+ *      ※ 폴 수가 늘면 환급률(약 0.9)이 곱해져 슬립 기대 회수율은 내려간다(레그 0.94 기준 2폴 0.88 · 3폴 0.83). 그 비용을 알고 연다.
  */
 import { comboCandidates } from './combos.js';
 import { comboOdds, settleBet } from './bets.js';
@@ -61,7 +72,7 @@ const DOM_TAG = '국내포함';
 const OFF_TAG = '오프라인 구매';
 const REQ_TAG = '요청'; // 사용자가 따로 요청한 예외 슬립 — 회차 예산·모드 계산에서 뺀다(경기 중복만 막음)
 
-export const BOT_ID = 'claude-v7';
+export const BOT_ID = 'claude-v8';
 export const BOT_POLICY = Object.freeze({
   modeSwitch: false,   // v6: 직전 결과로 press/safe 전환하지 않음 (true = v2~v5 동작)
   lastCallFill: false, // v6: 22시 마감 소진(기준 낮춰 채우기) 안 함 (true = v4~v5 동작)
@@ -75,22 +86,35 @@ export const BOT_POLICY = Object.freeze({
   legMinProb: 0.3,  // 레그 확률 하한
   maxCands: 20,     // 조합에 쓰는 레그 후보 수 (EV 상위)
   minLegs: 2,
-  maxLegs: 3,
-  minEv: 0.88,      // 슬립 기대 회수율 하한
+  maxLegs: 4,       // v8: 2~4폴 (v7까지 3)
+  minEv: 0.88,      // 슬립 기대 회수율 하한 (minGeoEv가 있으면 그쪽을 쓴다 — 요청 칸 등 옛 기준용)
+  minGeoEv: 0.94,   // v8: 레그당 EV(EV^(1/폴수)) 하한 — 2폴 EV 0.88과 같은 수준
+  buyLeadH: 2,      // v8: 게임별 구매 마감(킥오프−30분, 23~06시면 직전 23시) 2시간 전부터만 산다 (null = 24시간 안 아무 때나)
+  legMinOdds: 1.25, // v8: 레그 배당 하한 — 1.05~1.11 패딩 레그 금지
+  multiLegMinProb: 0.5, // v8: 3폴 이상은 모든 레그 확률 50% 이상
   domMaxCands: 30,  // 국내 레그 후보 수 (EV 상위)
   domPerMatch: 3,   // 국내 게임은 경기당 마켓 3개까지 후보 (홀짝만 남으면 2폴 확률이 25%라 조합이 안 됨)
-  domestic: { stake: 10000, capShare: 0.4, minEv: 0.78 }, // 국내포함 슬립 칸
+  domestic: { stake: 10000, capShare: 0.4, minEv: 0.78, minGeoEv: 0.89 }, // 국내포함 슬립 칸 (레그당 0.89 ≈ 2폴 0.79)
   perMatch: 2,      // 해외 게임도 경기당 마켓 2개까지 후보 (무 같은 다른 선택지가 같은 경기 최선 레그에 가려지지 않게)
-  draw: { legMinProb: 0.22, oddsMax: 5.0, minProb: 0.18 }, // 무 레그·무 포함 슬립 (기본 모드만)
+  draw: { legMinProb: 0.22, oddsMax: 6.0, minProb: 0.17 }, // 무 레그·무 포함 슬립 (기본 모드만)
   buyHours: { open: 6, close: 23, lastCall: 22 }, // KST. close 이후 ~ open 전에는 안 산다. lastCall 시(時)는 마감 소진
   lastCall: { minEv: 0.80, domMinEv: 0.70 },
   // 주말(금·토·일 KST에 사는 슬립) 오프라인 칸: 온라인 10만원과 별도로 +10만원. 배당·금액을 올린다
-  weekend: { days: [5, 6, 0], budget: 100000, stake: 30000, oddsMin: 3.0, oddsMax: 6.0, minProb: 0.17, minEv: 0.88, lastCallMinEv: 0.82, label: '주말 고배당' },
+  weekend: { days: [5, 6, 0], budget: 100000, stake: 30000, oddsMin: 3.0, oddsMax: 6.0, minProb: 0.17, minEv: 0.88, minGeoEv: 0.94, lastCallMinEv: 0.82, label: '주말 고배당' },
   modes: {
-    normal: { label: '기본', stake: 20000, oddsMin: 2.0, oddsMax: 3.5, minProb: 0.28 },
+    normal: { label: '기본', stake: 20000, oddsMin: 2.0, oddsMax: 6.0, minProb: 0.17 }, // v8: 2.0~6.0 (v7까지 3.5 · 28%)
     press: { label: '적중 후 저배당 증액', stake: 30000, oddsMin: 1.8, oddsMax: 2.6, minProb: 0.38 },
     safe: { label: '낙첨 후 확률 우선', stake: 20000, oddsMin: 1.8, oddsMax: 2.6, minProb: 0.42 },
   },
+});
+
+/** v7까지의 고르는 기준(24시간 안 아무 때나 · 2·3폴 · 조합 2.0~3.5 · 슬립 EV 정렬). 옛 규칙 테스트·비교용. 심층분석·가드·홀짝 제외는 그대로. */
+export const BOT_POLICY_V7 = Object.freeze({
+  ...BOT_POLICY, maxLegs: 3, minGeoEv: null, buyLeadH: null, legMinOdds: 0, multiLegMinProb: 0,
+  draw: { legMinProb: 0.22, oddsMax: 5.0, minProb: 0.18 },
+  domestic: { ...BOT_POLICY.domestic, minGeoEv: null },
+  weekend: { ...BOT_POLICY.weekend, minGeoEv: null },
+  modes: { ...BOT_POLICY.modes, normal: { label: '기본', stake: 20000, oddsMin: 2.0, oddsMax: 3.5, minProb: 0.28 } },
 });
 
 /** 경기 키. 킥오프는 epoch(ms)로 — DB('…+00:00')와 베트맨 수집값('…Z' 등) 문자열 형식이 달라도 같은 경기로 본다. */
@@ -136,6 +160,20 @@ export function spendCap(games, { now = Date.now(), policy = BOT_POLICY } = {}) 
 }
 
 const kstHour = (t) => new Date(t + 9 * 3600e3).getUTCHours();
+
+/**
+ * v8: 이 게임을 살 수 있는 마지막 시각(ms). 킥오프 − minLeadMin, 그 시각이 베트맨 발매 중단 시간(close시~open시+10분)이면
+ * 직전 close시(23시 KST). 예: 토 05:00 킥오프 → 금 23:00, 토 17:40 킥오프 → 토 17:10.
+ */
+export function buyDeadline(gameTs, policy = BOT_POLICY) {
+  const d = new Date(gameTs).getTime() - policy.minLeadMin * 60e3;
+  const k = new Date(d + 9 * 3600e3); // KST를 UTC 필드로
+  const h = k.getUTCHours() + k.getUTCMinutes() / 60;
+  const B = policy.buyHours;
+  if (h >= B.close) { k.setUTCHours(B.close, 0, 0, 0); return k.getTime() - 9 * 3600e3; }
+  if (h < B.open + 10 / 60) { k.setUTCDate(k.getUTCDate() - 1); k.setUTCHours(B.close, 0, 0, 0); return k.getTime() - 9 * 3600e3; }
+  return d;
+}
 /** 구매 가능 시간(KST open~close)인지, 그날 마지막 구매 시(時)인지 */
 export function buyWindow(now = Date.now(), policy = BOT_POLICY) {
   const h = kstHour(now); const B = policy.buyHours;
@@ -178,15 +216,18 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
   const out = { mode, cap, spent, closed: !win.open, lastCall: win.lastCall, weekend, offline: { cap: offCap, spent: offSpent }, bets: [] };
   if (!win.open) return out;
   const horizon = now + P.horizonH * 3600e3;
+  // v8: 일반 칸은 게임별 구매 마감 buyLeadH시간 전부터만 (요청 칸은 사용자가 지금 사 달라는 것이라 예외)
+  const late = P.buyLeadH && !P.tag;
   const near = games.filter((g) => g.game_ts && new Date(g.game_ts).getTime() <= horizon && !used.has(matchKeyOf(g))
-    && (!onlyGameIds || onlyGameIds.has(g.id)));
+    && (!onlyGameIds || onlyGameIds.has(g.id))
+    && (!late || now >= buyDeadline(g.game_ts, P) - P.buyLeadH * 3600e3));
 
   /** 지금 남은 경기로 레그 후보 → 2·3폴 슬립 전부 (accept가 걸러서 모양을 정한다) → 정렬 */
   const slipsFor = ({ drawOk, withDomestic, accept }) => {
     const lead = { now: now + P.minLeadMin * 60e3, minEv: P.legMinEv, minProb: P.legMinProb, drawMinProb: drawOk ? P.draw.legMinProb : P.legMinProb };
     const pool = near.filter((g) => !used.has(matchKeyOf(g)));
     // v6: 상위 N개를 자르기 전에 거른다. v7: 심층분석에서 '불리' 판정된 레그(blockedLegs: 'game_id:pick_idx')도 뺀다
-    const ok = (l) => !P.noBetTypes?.includes(String(l.game.bet_type_id)) && !soccerGuardReason(l, P.soccerGuard) && !blockedLegs?.has(`${l.game.id}:${l.pick_idx}`);
+    const ok = (l) => !(Number(l.odds) < (P.legMinOdds || 0)) && !P.noBetTypes?.includes(String(l.game.bet_type_id)) && !soccerGuardReason(l, P.soccerGuard) && !blockedLegs?.has(`${l.game.id}:${l.pick_idx}`);
     const cands = [
       ...comboCandidates(pool, { ...lead, perMatch: P.perMatch }).filter(ok).slice(0, P.maxCands),
       ...(withDomestic && domesticCal ? comboCandidates(pool.filter((g) => g.pred?.prob_source === 'domestic'), { ...lead, domesticCal, perMatch: P.domPerMatch }).filter(ok).slice(0, P.domMaxCands) : []),
@@ -194,9 +235,10 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
     const slips = [];
     const consider = (legs) => {
       if (new Set(legs.map((l) => matchKeyOf(l.game))).size < legs.length) return; // 같은 경기 다른 마켓끼리는 못 묶는다
+      if (legs.length >= 3 && P.multiLegMinProb && legs.some((l) => l.prob < P.multiLegMinProb)) return; // v8: 3폴+는 고확률 레그끼리만
       const odds = comboOdds(legs.map((l) => l.odds));
       const prob = legs.reduce((a, l) => a * l.prob, 1);
-      const s = { legs, odds, prob, ev: odds * prob, domestic: legs.some((l) => l.domestic), draw: drawOk && legs.some((l) => l.pick_idx === 1) };
+      const s = { legs, odds, prob, ev: odds * prob, gev: (odds * prob) ** (1 / legs.length), domestic: legs.some((l) => l.domestic), draw: drawOk && legs.some((l) => l.pick_idx === 1) };
       if (accept(s)) slips.push(s);
     };
     const n = cands.length;
@@ -211,9 +253,10 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
         }
       }
     }
-    // 해외 확률만으로 된 슬립 먼저, 그다음 국내포함. 각각 기대 회수율 우선, 근소하면(0.005) 적중확률 높은 쪽
+    // 해외 확률만으로 된 슬립 먼저, 그다음 국내포함. 각각 기대 회수율 우선(v8: 레그당 EV), 근소하면(0.005) 적중확률 높은 쪽
+    const key = P.minGeoEv != null ? 'gev' : 'ev';
     return slips.sort((a, b) => (a.domestic !== b.domestic ? (a.domestic ? 1 : -1)
-      : Math.abs(b.ev - a.ev) > 0.005 ? b.ev - a.ev : b.prob - a.prob));
+      : Math.abs(b[key] - a[key]) > 0.005 ? b[key] - a[key] : b.prob - a.prob));
   };
   /** 정렬된 슬립을 room 안에서 산다. stakeOf(s, room) → 금액(0이면 건너뜀, null이면 중단), onBuy(s, stake)는 산 뒤 */
   const buy = (slips, room, stakeOf, reasonOf, onBuy = null) => {
@@ -255,7 +298,8 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
         drawOk,
         withDomestic: true,
         accept: (s) => s.odds >= M.oddsMin && s.odds <= (s.draw ? Math.max(M.oddsMax, P.draw.oddsMax) : M.oddsMax)
-          && s.prob >= (s.draw ? Math.min(M.minProb, P.draw.minProb) : M.minProb) && s.ev >= (s.domestic ? domMinEv : minEv),
+          && s.prob >= (s.draw ? Math.min(M.minProb, P.draw.minProb) : M.minProb)
+          && (P.minGeoEv != null ? s.gev >= (s.domestic ? P.domestic.minGeoEv ?? P.minGeoEv : P.minGeoEv) : s.ev >= (s.domestic ? domMinEv : minEv)),
       });
       room = buy(slips, room, (s, r) => {
         const limit = s.domestic ? Math.min(r, domRoom) : r;
@@ -273,7 +317,7 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
     const slips = slipsFor({
       drawOk: true,
       withDomestic: false,
-      accept: (s) => !s.domestic && s.odds >= W.oddsMin && s.odds <= W.oddsMax && s.prob >= W.minProb && s.ev >= minEv,
+      accept: (s) => !s.domestic && s.odds >= W.oddsMin && s.odds <= W.oddsMax && s.prob >= W.minProb && (W.minGeoEv != null && P.minGeoEv != null ? s.gev >= W.minGeoEv : s.ev >= minEv),
     });
     buy(slips, offRoom, (s, r) => Math.min(W.stake, Math.floor(r / P.step) * P.step),
       (s) => `${OFF_TAG} · ${fill ? '마감 소진 · ' : ''}${s.draw ? '무 포함 · ' : ''}${W.label}`);
@@ -283,4 +327,4 @@ export function planBotBets(games, { now = Date.now(), prevBets = [], policy = B
 }
 
 /** 화면 안내용 규칙 요약 (UI와 규칙을 한 곳에서 관리) */
-export const BOT_RULES_TEXT = `회차당 10만원을 회차 진행에 맞춰 나눠 씁니다(24시간 안에 시작하는 게임 비율만큼 예산이 풀림). 베트맨처럼 매일 23시까지만 사고, 기준에 맞는 조합이 없으면 예산을 남깁니다(억지로 채우지 않음). 2·3폴만 사고(단폴 없음), 해외 확률 슬립은 기대 회수율 ${BOT_POLICY.minEv} 이상만 삽니다. 해외 배당이 없는 게임은 국내배당을 우리 기록(배당 구간별 실제 적중률)으로 보정해 '국내포함' 슬립으로 1만원씩, 회차 예산의 ${Math.round(BOT_POLICY.domestic.capShare * 100)}%까지만 삽니다. 무는 확률 22%부터 후보로 보고, 무가 끼면 배당 5배까지 삽니다. 살 후보가 나오면 그 경기만 Claude가 직접 최근 경기·뉴스·결장자·동기부여·더비·상대전적을 찾아 비교하고(심층분석, 화면에 ◈ 표시), 불리한 레그는 빼고 확률을 최대 ±8%p 보정해 같은 기준으로 다시 고릅니다. 심층분석이 안 되면 그 배치에서는 사지 않습니다. 화면의 예측 픽·확률은 심층분석과 무관하게 배당 기준 그대로입니다. 직전 결과와 상관없이 늘 같은 기준(2만원, 조합 배당 2.0~3.5)으로 삽니다. 축구 1골 핸디에서는 '강팀 못 이김(핸패)' 확률이 55% 이상인 경우와 '강팀 2골 차 이상 승'은 사지 않습니다(우리 기록에서 강팀이 딱 1골 차로 이기는 경우가 모델보다 많았음). 홀짝은 50:50 무작위 시장이라 분석 근거가 없어 사지 않습니다. 주말(금·토·일)에는 온라인 10만원과 별도로 '오프라인 구매' 10만원을 더 씁니다: ${BOT_POLICY.weekend.stake / 10000}만원씩, 조합 배당 ${BOT_POLICY.weekend.oddsMin.toFixed(1)}~${BOT_POLICY.weekend.oddsMax.toFixed(1)}배, 해외 확률 게임만. 실제 구매가 아닌 모의 기록입니다.`;
+export const BOT_RULES_TEXT = `회차당 10만원을 회차 진행에 맞춰 나눠 씁니다(24시간 안에 시작하는 게임 비율만큼 예산이 풀림). 베트맨처럼 매일 23시까지만 사고, 기준에 맞는 조합이 없으면 예산을 남깁니다(억지로 채우지 않음). 게임마다 구매 마감(킥오프 30분 전, 그 시각이 23시~06시면 전날 23시) ${BOT_POLICY.buyLeadH}시간 전부터만 사서, 심층분석과 킥오프 사이 간격을 최대한 줄입니다. 2~4폴로 사고(단폴 없음) 조합 배당 2.0~6.0배, 적중확률 17% 이상입니다. 폴 수에 상관없이 레그당 기대 회수율 ${BOT_POLICY.minGeoEv} 이상인 조합 중 레그당 기대 회수율이 높은 순으로 고르고, 3폴 이상은 모든 레그 확률이 ${Math.round(BOT_POLICY.multiLegMinProb * 100)}% 이상일 때만 삽니다. 배당 ${BOT_POLICY.legMinOdds} 미만 레그(극정배)는 조합 배당 맞추기용이라 쓰지 않습니다. 해외 배당이 없는 게임은 국내배당을 우리 기록(배당 구간별 실제 적중률)으로 보정해 '국내포함' 슬립으로 1만원씩, 회차 예산의 ${Math.round(BOT_POLICY.domestic.capShare * 100)}%까지만 삽니다. 무는 확률 22%부터 후보로 봅니다(2폴에서만). 살 후보가 나오면 그 경기만 Claude가 직접 최근 경기·뉴스·결장자·동기부여·더비·상대전적을 찾아 비교하고(심층분석, 화면에 ◈ 표시), 불리한 레그는 빼고 확률을 최대 ±8%p 보정해 같은 기준으로 다시 고릅니다. 심층분석이 안 되면 그 배치에서는 사지 않습니다. 화면의 예측 픽·확률은 심층분석과 무관하게 배당 기준 그대로입니다. 직전 결과와 상관없이 늘 같은 기준(2만원)으로 삽니다. 축구 1골 핸디에서는 '강팀 못 이김(핸패)' 확률이 55% 이상인 경우와 '강팀 2골 차 이상 승'은 사지 않습니다(우리 기록에서 강팀이 딱 1골 차로 이기는 경우가 모델보다 많았음). 홀짝은 50:50 무작위 시장이라 분석 근거가 없어 사지 않습니다. 주말(금·토·일)에는 온라인 10만원과 별도로 '오프라인 구매' 10만원을 더 씁니다: ${BOT_POLICY.weekend.stake / 10000}만원씩, 조합 배당 ${BOT_POLICY.weekend.oddsMin.toFixed(1)}~${BOT_POLICY.weekend.oddsMax.toFixed(1)}배, 해외 확률 게임만. 실제 구매가 아닌 모의 기록입니다.`;

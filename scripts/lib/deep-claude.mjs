@@ -1,6 +1,6 @@
 // Claude 배팅 2단계 심층분석 실행기 — Claude Code CLI(`claude -p`)를 구독 인증으로 부른다. Anthropic API·토큰 과금 없음.
 // ANTHROPIC_API_KEY가 환경에 있으면 CLI가 API 과금으로 돌므로 자식 프로세스 환경에서 반드시 지운다.
-// 경기별 결과는 logs/deep/<gmTs>.json에 캐시(DEEP_TTL_H 시간)해 매시 배치가 같은 경기를 다시 검색하지 않게 한다.
+// 경기별 결과는 logs/deep/<gmTs>.json에 캐시(DEEP_TTL_H 시간, 기본 3)해 매시 배치가 같은 경기를 다시 검색하지 않게 한다.
 import { spawn } from 'child_process';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { homedir, tmpdir } from 'os';
@@ -8,7 +8,7 @@ import { join } from 'path';
 import { legMeaning, legKey, normVerdict } from '../../src/lib/proto/deep.js';
 
 const DEEP_DIR = new URL('../../logs/deep/', import.meta.url);
-const TTL_H = Number(process.env.DEEP_TTL_H || 8);
+const TTL_H = Number(process.env.DEEP_TTL_H || 3); // v8: 마감 2시간 전부터 사므로 분석도 3시간 안 것만 재사용
 const TIMEOUT_MS = Number(process.env.DEEP_TIMEOUT_MS || 12 * 60e3);
 
 function claudeBin() {

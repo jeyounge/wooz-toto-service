@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBotBets, isWeekendBuy, isOfflineBet, matchKeyOf, BOT_POLICY } from '../src/lib/proto/bot.js';
+import { planBotBets as planV8, BOT_POLICY_V7, isWeekendBuy, isOfflineBet, matchKeyOf, BOT_POLICY } from '../src/lib/proto/bot.js';
+// v7까지의 고르는 기준으로 검증하는 테스트 (v8 마감 직전·2~4폴은 test/proto-v8.test.mjs)
+const planBotBets = (gs, o = {}) => planV8(gs, { ...o, policy: { ...BOT_POLICY_V7, ...(o.policy || {}) } });
 
 // v5 (2026-11-28): 금·토·일은 온라인 10만원 + 오프라인 10만원(배당·금액 올림)
 const kst = (s) => Date.parse(`${s}+09:00`);

@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { harmonizePicks, outcomeHolds } from '../src/lib/proto/consistency.js';
 import { predictGame } from '../src/lib/proto/predict.js';
-import { planBotBets, buyWindow } from '../src/lib/proto/bot.js';
+import { planBotBets as planV8, BOT_POLICY_V7, buyWindow } from '../src/lib/proto/bot.js';
+// v7까지의 고르는 기준으로 검증하는 테스트 (v8 마감 직전·2~4폴은 test/proto-v8.test.mjs)
+const planBotBets = (gs, o = {}) => planV8(gs, { ...o, policy: { ...BOT_POLICY_V7, ...(o.policy || {}) } });
 
 const T = '2026-11-27T08:40:00+00:00';
 const row = (bet_type_id, handi, odds, extra = {}) => ({ home: 'MAC', away: 'MEL', game_ts: T, sport_code: 'SC', bet_type_id, handi, odds_w: odds[0], odds_d: odds[1], odds_l: odds[2], ...extra });

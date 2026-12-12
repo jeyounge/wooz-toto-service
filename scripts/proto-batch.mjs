@@ -6,7 +6,7 @@
 //   DEEP=0 이면 2단계 심층분석(claude -p) 없이 배당만으로 산다(기본: 심층분석 후 구매, 실패하면 그 배치는 안 삼).
 //   DEEP_MAX_MATCHES=6: 심층분석 후보 경기 수(살 슬립 + 차순위). DEEP_FORCE=1 이면 살 예산이 없어도 후보를 분석해 기록만 한다.
 //   BOT_REQUEST="UCL 예외" 이면 요청 칸: 회차 예산과 별도로 BOT_REQUEST_STAKE(기본 1만원) 한 장, BOT_REQUEST_LEGS(기본 3-4)폴, '요청 · …' 표시.
-//   BOT_POOL=offline|online 이면 그 칸만 산다(기본 둘 다. 오프라인 칸은 금·토·일만 열림). BOT_DRY=1 이면 살 슬립을 로그로만 보여 주고 저장하지 않는다.
+//   BOT_POOL=offline|online 이면 그 칸만 산다(기본 둘 다. 오프라인 칸은 금·토·일만 열림). BOT_DRY=1 이면 살 슬립을 로그로만 보여 주고 저장하지 않는다(BOT_NOW=2026-12-12T21:05+09:00 으로 그 시각 배치 시뮬레이션).
 // 원칙: 예측은 킥오프 전까지만 갱신하고 킥오프 후에는 동결 → 적중률이 사후 보정 없이 기록된다.
 import { readFileSync, appendFileSync, mkdirSync } from 'fs';
 import { createClient } from '@supabase/supabase-js';
@@ -154,7 +154,9 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
     : null;
   const pools = BOT_POOL ? BOT_POOL.split(',') : undefined;
   const policy = requestPolicy();
-  const base = { now, prevBets: prevBets || [], domesticCal, onlyGameIds: only, pools, policy };
+  // BOT_NOW: 저장 없는 시뮬레이션(BOT_DRY=1)에서만 '그 시각 배치라면 무엇을 샀나'를 본다
+  const botNow = process.env.BOT_DRY === '1' && process.env.BOT_NOW ? new Date(process.env.BOT_NOW).getTime() : now;
+  const base = { now: botNow, prevBets: prevBets || [], domesticCal, onlyGameIds: only, pools, policy };
   let plan = planBotBets(games, base);
   const gOf = new Map(games.map((g) => [g.id, g]));
   const deepOn = process.env.DEEP !== '0' && (plan.bets.length || process.env.DEEP_FORCE === '1');
@@ -235,7 +237,7 @@ function requestPolicy() {
   const stake = Number(process.env.BOT_REQUEST_STAKE || 10000);
   const [minLegs, maxLegs] = String(process.env.BOT_REQUEST_LEGS || '3-4').split('-').map(Number);
   const M = { label: `${minLegs}~${maxLegs || minLegs}폴`, stake, oddsMin: Number(process.env.BOT_REQUEST_ODDS_MIN || 3), oddsMax: Number(process.env.BOT_REQUEST_ODDS_MAX || 15), minProb: 0.05 };
-  return { ...BOT_POLICY, tag: `요청 · ${label}`, fullCap: true, budget: stake, minLegs, maxLegs: maxLegs || minLegs, minEv: Number(process.env.BOT_REQUEST_MIN_EV || 0.7),
+  return { ...BOT_POLICY, tag: `요청 · ${label}`, fullCap: true, budget: stake, minLegs, maxLegs: maxLegs || minLegs, minEv: Number(process.env.BOT_REQUEST_MIN_EV || 0.7), minGeoEv: null, multiLegMinProb: 0,
     modes: { normal: M, press: M, safe: M }, domestic: { ...BOT_POLICY.domestic, capShare: 0 } };
 }
 

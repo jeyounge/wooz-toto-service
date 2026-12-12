@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBotBets } from '../src/lib/proto/bot.js';
+import { planBotBets as planV8, BOT_POLICY_V7 } from '../src/lib/proto/bot.js';
+// v7까지의 고르는 기준으로 검증하는 테스트 (v8 마감 직전·2~4폴은 test/proto-v8.test.mjs)
+const planBotBets = (gs, o = {}) => planV8(gs, { ...o, policy: { ...BOT_POLICY_V7, ...(o.policy || {}) } });
 import { encodeDeepReason, parseDeepReason, applyDeep, normVerdict, legKey, legMeaning } from '../src/lib/proto/deep.js';
 
 const NOW = Date.parse('2026-12-09T03:00:00Z'); // 수 12시 KST

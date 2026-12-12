@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBotBets, botMode, spendCap, matchKeyOf, BOT_POLICY } from '../src/lib/proto/bot.js';
+import { planBotBets as planV8, BOT_POLICY_V7, botMode, spendCap, matchKeyOf, BOT_POLICY } from '../src/lib/proto/bot.js';
+// v7까지의 고르는 기준으로 검증하는 테스트 (v8 마감 직전·2~4폴은 test/proto-v8.test.mjs)
+const planBotBets = (gs, o = {}) => planV8(gs, { ...o, policy: { ...BOT_POLICY_V7, ...(o.policy || {}) } });
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
 const inH = (h) => new Date(NOW + h * 3600e3).toISOString();

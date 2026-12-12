@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDomesticCal, calibrateDomestic, DOM_CAL_K } from '../src/lib/proto/domesticCal.js';
-import { planBotBets } from '../src/lib/proto/bot.js';
+import { planBotBets as planV8, BOT_POLICY_V7 } from '../src/lib/proto/bot.js';
+// v7까지의 고르는 기준으로 검증하는 테스트 (v8 마감 직전·2~4폴은 test/proto-v8.test.mjs)
+const planBotBets = (gs, o = {}) => planV8(gs, { ...o, policy: { ...BOT_POLICY_V7, ...(o.policy || {}) } });
 
 const game = (w, l, result_idx) => ({ odds_w: w, odds_d: 0, odds_l: l, result_idx });
 

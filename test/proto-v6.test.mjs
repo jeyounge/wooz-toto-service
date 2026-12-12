@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBotBets, soccerGuardReason, BOT_ID } from '../src/lib/proto/bot.js';
+import { planBotBets as planV8, BOT_POLICY_V7, soccerGuardReason, BOT_ID } from '../src/lib/proto/bot.js';
+// v7까지의 고르는 기준으로 검증하는 테스트 (v8 마감 직전·2~4폴은 test/proto-v8.test.mjs)
+const planBotBets = (gs, o = {}) => planV8(gs, { ...o, policy: { ...BOT_POLICY_V7, ...(o.policy || {}) } });
 
 // 수요일 12시 KST (주말 오프라인 칸 없음, 마감 소진 시각 아님)
 const NOW = Date.parse('2026-12-09T03:00:00Z');
@@ -11,7 +13,7 @@ const g = (odds, prob) => base({ odds_w: odds, odds_d: 0, odds_l: 1.2, pred: { p
 /** 축구 1골 핸디: handi −1이면 홈이 강팀. p = [강팀2골, 1골차, 약자쪽] 순서를 선택지(승무패)에 맞춰 넣는다 */
 const hc = (handi, odds, p) => base({ sport_code: 'SC', bet_type_id: '4', handi, odds_w: odds[0], odds_d: odds[1], odds_l: odds[2], pred: { prob_source: 'espn', p_w: p[0], p_d: p[1], p_l: p[2] } });
 
-test('BOT_ID (v7 = v6 규칙 + 심층분석)', () => assert.equal(BOT_ID, 'claude-v7'));
+test('BOT_ID (v8 = v7 + 마감 직전 구매·2~4폴)', () => assert.equal(BOT_ID, 'claude-v8'));
 
 test('soccerGuardReason: 핸패 확률 55% 이상·강팀 2골 차는 막고, 55% 미만 핸패·1골 차·다른 종목은 통과', () => {
   const m = hc(-1, [3.6, 3.7, 1.63], [0.2, 0.2, 0.6]);
