@@ -5,7 +5,7 @@
 //   BOT_LEAGUE=남농월예 / BOT_SPORT=SC / BOT_UNTIL=2026-11-27T15:00+09:00 을 주면 이번 배치의 Claude 배팅 후보를 그 리그(league_short)·종목(sport_code)·킥오프 시각까지로 한정한다(요청 경기만 살 때).
 //   DEEP=0 이면 2단계 심층분석(claude -p) 없이 배당만으로 산다(기본: 심층분석 후 구매, 실패하면 그 배치는 안 삼).
 //   DEEP_SCAN_MAX=8: 살 후보 외에 미리 분석할 경기 수(구매 마감 6시간 전부터 EV 상위, 배치당). 분석만 한 경기도 proto_deep에 남는다.
-//   텔레그램: .env.local TELEGRAM_BOT_TOKEN · TELEGRAM_CHAT_ID 가 있으면 배팅·분석·결과·실패·로그인 만료를 알린다(NOTIFY=0 이면 끔).
+//   텔레그램: .env.local TELEGRAM_BOT_TOKEN · TELEGRAM_CHAT_ID 가 있으면 배팅·구매 마감 리마인더·분석·결과·실패·로그인 만료를 알린다(NOTIFY=0 이면 끔).
 //   BOT_REQUEST="UCL 예외" 이면 요청 칸: 회차 예산과 별도로 BOT_REQUEST_STAKE(기본 1만원) 한 장, BOT_REQUEST_LEGS(기본 3-4)폴, '요청 · …' 표시.
 //   BOT_POOL=offline|online 이면 그 칸만 산다(기본 둘 다. 오프라인 칸은 금·토·일만 열림). BOT_DRY=1 이면 살 슬립을 로그로만 보여 주고 저장하지 않는다(BOT_NOW=2026-12-12T21:05+09:00 으로 그 시각 배치 시뮬레이션).
 // 원칙: 예측은 킥오프 전까지만 갱신하고 킥오프 후에는 동결 → 적중률이 사후 보정 없이 기록된다.
@@ -290,6 +290,29 @@ async function notifyAuth() {
   saveState(st);
 }
 
+/**
+ * 구매 마감 리마인더: 산 슬립의 구매 마감(가장 이른 레그 기준) 전 마지막 배치에서 한 번 더 알린다.
+ * 배치는 매시 :05에 돌므로 '마감까지 65분 이내 남은 배치'가 마지막 배치다. 방금(50분 안) 산 슬립은 배팅 알림에 마감이 있으니 생략.
+ * 회차 처리(심층분석으로 길어짐) 전에 보내서 배치 시작 시각 기준으로 제때 간다.
+ */
+async function notifyDeadlines() {
+  const t = Date.now();
+  const { data, error } = await db.from(TABLES.protoBotBets)
+    .select(`id, stake, total_odds, placed_ts, round:${TABLES.protoRounds}(gm_ts), legs:${TABLES.protoBotBetLegs}(game_id, pick_idx, odds, game:${TABLES.protoGames}(home, away, game_ts, league_short, bet_type_id, bet_name, handi, txt_w, txt_d, txt_l))`)
+    .gte('placed_ts', new Date(t - 3 * 86400e3).toISOString()).order('id');
+  if (error || !data) return;
+  const st = loadState(); const done = new Set(st.reminded || []);
+  for (const b of data) {
+    if (done.has(b.id) || !b.legs?.length || t - new Date(b.placed_ts).getTime() < 50 * 60e3) continue;
+    const deadline = Math.min(...b.legs.map((l) => buyDeadline(l.game.game_ts)));
+    const left = deadline - t;
+    if (left <= 0 || left > 65 * 60e3) continue;
+    const legs = b.legs.map((l) => `· ${md(l.game.game_ts)} ${l.game.league_short} ${l.game.home} vs ${l.game.away} · ${legMeaning(l.game, l.pick_idx)} ${l.odds}`);
+    if (await telegram(env, `⏰ 구매 마감 ${hm(deadline)} (${Math.round(left / 60e3)}분 남음) · Claude 슬립 #${b.id} (${b.round?.gm_ts}회차)\n${Number(b.stake).toLocaleString('ko-KR')}원 · ${b.total_odds}배 · ${b.legs.length}폴\n${legs.join('\n')}`, { log })) done.add(b.id);
+  }
+  saveState({ ...loadState(), reminded: [...done].slice(-300) });
+}
+
 /** 결과가 난 Claude 슬립 알림(적중/낙첨, 한 번씩). 처음 켤 때는 이미 끝난 슬립을 알리지 않고 표시만 해 둔다. */
 async function notifySettled() {
   const since = new Date(Date.now() - 14 * 86400e3).toISOString();
@@ -438,6 +461,7 @@ if (!args.length) {
 }
 log(`대상 회차: ${[...targets.keys()].join(', ') || '없음'}`);
 if (process.env.BOT_DRY !== '1') await notifyAuth().catch((e) => log(`로그인 확인 오류: ${e.message}`));
+if (process.env.BOT_DRY !== '1') await notifyDeadlines().catch((e) => log(`마감 알림 오류: ${e.message}`));
 for (const [gmTs, saleEnd] of [...targets].sort((a, b) => a[0] - b[0])) {
   try { await processRound(gmTs, saleEnd); } catch (e) { log(`${gmTs} 실패: ${e.message}`); process.exitCode = 1; }
 }
