@@ -4,20 +4,23 @@
 //   PREDICT=0 이면 예측 갱신 생략, NOESPN=1 이면 해외 배당·경기 기록 생략, RETRO=0 이면 복기 생략, BOT=0 이면 Claude 배팅 생략.
 //   BOT_LEAGUE=남농월예 / BOT_SPORT=SC / BOT_UNTIL=2026-11-27T15:00+09:00 을 주면 이번 배치의 Claude 배팅 후보를 그 리그(league_short)·종목(sport_code)·킥오프 시각까지로 한정한다(요청 경기만 살 때).
 //   DEEP=0 이면 2단계 심층분석(claude -p) 없이 배당만으로 산다(기본: 심층분석 후 구매, 실패하면 그 배치는 안 삼).
-//   DEEP_MAX_MATCHES=6: 심층분석 후보 경기 수(살 슬립 + 차순위). DEEP_FORCE=1 이면 살 예산이 없어도 후보를 분석해 기록만 한다.
+//   DEEP_SCAN_MAX=8: 살 후보 외에 미리 분석할 경기 수(구매 마감 6시간 전부터 EV 상위, 배치당). 분석만 한 경기도 proto_deep에 남는다.
+//   텔레그램: .env.local TELEGRAM_BOT_TOKEN · TELEGRAM_CHAT_ID 가 있으면 배팅·분석·결과·실패·로그인 만료를 알린다(NOTIFY=0 이면 끔).
 //   BOT_REQUEST="UCL 예외" 이면 요청 칸: 회차 예산과 별도로 BOT_REQUEST_STAKE(기본 1만원) 한 장, BOT_REQUEST_LEGS(기본 3-4)폴, '요청 · …' 표시.
 //   BOT_POOL=offline|online 이면 그 칸만 산다(기본 둘 다. 오프라인 칸은 금·토·일만 열림). BOT_DRY=1 이면 살 슬립을 로그로만 보여 주고 저장하지 않는다(BOT_NOW=2026-12-12T21:05+09:00 으로 그 시각 배치 시뮬레이션).
 // 원칙: 예측은 킥오프 전까지만 갱신하고 킥오프 후에는 동결 → 적중률이 사후 보정 없이 기록된다.
-import { readFileSync, appendFileSync, mkdirSync } from 'fs';
+import { readFileSync, appendFileSync, mkdirSync, writeFileSync, unlinkSync, statSync } from 'fs';
 import { createClient } from '@supabase/supabase-js';
 import { listOpenProtoRounds, fetchProtoRound } from '../src/lib/proto/betman.js';
 import { predictGame, devig, isHit, MODEL_VERSION } from '../src/lib/proto/predict.js';
 import { matchExternal, matchEspnFinals, fetchMatchContext } from '../src/lib/proto/espn.js';
 import { classifyPred, rawScoreOf, verdictOf } from '../src/lib/proto/retro.js';
 import { isFirstHalf } from '../src/lib/proto/accuracy.js';
-import { planBotBets, isOfflineBet, BOT_ID, BOT_POLICY } from '../src/lib/proto/bot.js';
-import { applyDeep, encodeDeepReason, parseDeepReason, deepRows } from '../src/lib/proto/deep.js';
-import { deepAnalyze, verdictMap, matchKey, loadCache } from './lib/deep-claude.mjs';
+import { planBotBets, isOfflineBet, BOT_ID, BOT_POLICY, deepScanLegs, buyDeadline } from '../src/lib/proto/bot.js';
+import { applyDeep, encodeDeepReason, parseDeepReason, deepRows, legMeaning } from '../src/lib/proto/deep.js';
+import { settleBet } from '../src/lib/proto/bets.js';
+import { deepAnalyze, verdictMap, matchKey, loadCache, claudeBin, legState } from './lib/deep-claude.mjs';
+import { telegram, loadState, saveState, claudeAuthStatus } from './lib/notify.mjs';
 import { buildDomesticCal } from '../src/lib/proto/domesticCal.js';
 import { harmonizePicks } from '../src/lib/proto/consistency.js';
 import { TABLES } from '../src/lib/tables.js';
@@ -123,7 +126,10 @@ async function processRound(gmTs, saleEndTs) {
   if (status === 'open' && preds.length && process.env.BOT !== '0') {
     if (!HAS_0010) log(`   ${gmTs} Claude 배팅 건너뜀: 0010 마이그레이션 미적용`);
     else {
-      try { await botRound(rr.id, gmTs, gameRows, idOf, preds); } catch (e) { log(`   ${gmTs} Claude 배팅 실패: ${e.message}`); process.exitCode = 1; }
+      try { await botRound(rr.id, gmTs, gameRows, idOf, preds); } catch (e) {
+        log(`   ${gmTs} Claude 배팅 실패: ${e.message}`); process.exitCode = 1;
+        await telegram(env, `⚠️ ${gmTs}회차 Claude 배팅 배치 오류: ${e.message.slice(0, 300)}`, { log });
+      }
     }
   }
   await summarize(rr.id, gmTs);
@@ -159,34 +165,36 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
   const base = { now: botNow, prevBets: prevBets || [], domesticCal, onlyGameIds: only, pools, policy };
   let plan = planBotBets(games, base);
   const gOf = new Map(games.map((g) => [g.id, g]));
-  const deepOn = process.env.DEEP !== '0' && (plan.bets.length || process.env.DEEP_FORCE === '1');
+  const deepOn = process.env.DEEP !== '0' && !plan.closed;
+  const newKeys = new Set(); const deepErrors = [];
+  let analyses = new Map();
   if (deepOn) {
-    // v7 2단계: 1차(배당) 후보를 넓게(살 슬립 + 예산 밖 차순위 슬립, 최대 DEEP_MAX_MATCHES경기) 한 번에 심층분석
-    // → 불리 레그 막고 확률 보정 → 같은 규칙으로 다시. 새로 들어온 경기는 다시 분석(최대 3번). 못 산 후보의 분석도 proto_deep에 남는다.
+    // v8.1 2단계: 살 후보(구매 창) + 미리 분석 후보(구매 마감 6시간 전부터 EV 상위 DEEP_SCAN_MAX경기)를 심층분석
+    // → 불리 레그 막고 확률 보정 → 같은 규칙으로 다시. 새로 들어온 경기는 다시 분석(최대 3번). 안 산 후보의 분석도 proto_deep에 남는다.
+    // 살 후보를 먼저 분석하고(deepAnalyze는 넘긴 순서대로 4경기씩), 일부 묶음이 실패하면 분석 안 된 레그가 낀 슬립만 안 산다.
     const legsOf = (p) => p.bets.flatMap((b) => b.legs.map((l) => ({ game: gOf.get(l.game_id), pick_idx: l.pick_idx, odds: l.odds, prob: l.model_prob })));
-    const maxMatches = Number(process.env.DEEP_MAX_MATCHES || 6);
-    const wide = planBotBets(games, { ...base, policy: { ...policy, budget: 1e7, fullCap: true, domestic: { ...policy.domestic, capShare: policy.domestic.capShare ? 1 : 0 } } });
-    const pool = []; const seen = new Set();
-    for (const l of [...legsOf(plan), ...legsOf(wide)]) {
-      const k = matchKey(l.game);
-      if (!seen.has(k) && seen.size >= maxMatches) continue;
-      seen.add(k); if (!pool.some((x) => x.game.id === l.game.id && x.pick_idx === l.pick_idx)) pool.push(l);
+    // 미리 분석: 창 안 후보 전부 중 캐시가 살아 있는 건 그대로 쓰고(비용 없음), 새로 분석할 경기는 처음 보는 경기 → 오래된 경기 순으로 DEEP_SCAN_MAX경기
+    const scanMax = Number(process.env.DEEP_SCAN_MAX || 8);
+    const cache0 = loadCache(gmTs);
+    const scanAll = deepScanLegs(games, { now: botNow, prevBets: prevBets || [], policy, domesticCal, onlyGameIds: only, maxMatches: 60 });
+    const staleKeys = []; const st = (l) => legState(cache0, l, now);
+    for (const want of ['none', 'stale']) for (const l of scanAll) { const k = matchKey(l.game); if (st(l) === want && !staleKeys.includes(k) && staleKeys.length < scanMax) staleKeys.push(k); }
+    const scan = scanAll.filter((l) => st(l) === 'fresh' || staleKeys.includes(matchKey(l.game)));
+    const pool = [];
+    for (const l of [...legsOf(plan), ...scan]) if (!pool.some((x) => x.game.id === l.game.id && x.pick_idx === l.pick_idx)) pool.push(l);
+    for (let pass = 0; pass < 3; pass++) {
+      const legs = (pass === 0 ? pool : legsOf(plan)).filter((l) => !analyses.get(matchKey(l.game))?.legs?.some((v) => v.game_id === l.game.id && v.pick_idx === l.pick_idx));
+      if (!legs.length) break;
+      const got = await deepAnalyze(gmTs, legs, { now, log });
+      for (const [k, v] of got) analyses.set(k, v);
+      for (const k of got.fresh || []) newKeys.add(k);
+      deepErrors.push(...(got.errors || []));
+      const adj = applyDeep(games, verdictMap(analyses));
+      plan = planBotBets(adj.games, { ...base, blockedLegs: adj.blocked });
+      if ((got.errors || []).some((e) => e.kind !== 'other')) break;
     }
-    let analyses = new Map();
-    try {
-      for (let pass = 0; pass < 3 && (pass === 0 ? pool.length : plan.bets.length); pass++) {
-        const legs = (pass === 0 ? pool : legsOf(plan)).filter((l) => !analyses.get(matchKey(l.game))?.legs?.some((v) => v.game_id === l.game.id && v.pick_idx === l.pick_idx));
-        if (!legs.length) break;
-        const got = await deepAnalyze(gmTs, legs, { now, log });
-        for (const [k, v] of got) analyses.set(k, v);
-        const adj = applyDeep(games, verdictMap(analyses));
-        plan = planBotBets(adj.games, { ...base, blockedLegs: adj.blocked });
-      }
-    } catch (e) {
-      log(`   ${gmTs} 심층분석 실패 → 이번 배치는 사지 않음: ${e.message}`); process.exitCode = 1;
-      plan = { ...plan, bets: [] };
-    }
-    if (!plan.bets.length && analyses.size) log(`   ${gmTs} 심층분석 ${analyses.size}경기 — 살 슬립 없음(분석은 기록)`);
+    if (deepErrors.length) process.exitCode = 1;
+    if (!plan.bets.length && analyses.size) log(`   ${gmTs} 심층분석 ${analyses.size}경기(새로 ${newKeys.size}) — 살 슬립 없음(분석은 기록)`);
     // 분석이 안 된 레그가 남은 슬립은 사지 않는다. 산 슬립에는 경기별 분석을 reason 뒤에 붙인다.
     const vm = verdictMap(analyses);
     plan.bets = plan.bets.filter((b) => b.legs.every((l) => vm.has(`${l.game_id}:${l.pick_idx}`))).map((b) => {
@@ -207,7 +215,7 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
   if (plan.closed) { log(`   ${gmTs} Claude 배팅: 구매 시간 아님(23~06시) · 누적 ${plan.spent.toLocaleString('ko-KR')}원`); return; }
   const won = (x) => `${x.toLocaleString('ko-KR')}원`;
   const nOff = plan.bets.filter(isOfflineBet).length;
-  log(`   ${gmTs} Claude 배팅 [${plan.mode}${plan.lastCall ? '·마감 소진' : ''}] 온라인 ${plan.bets.length - nOff}장 신규 · 누적 ${won(total)} / 현재 상한 ${won(plan.cap)}`
+  log(`   ${gmTs} Claude 배팅 [${plan.mode}${plan.lastCall && BOT_POLICY.lastCallFill ? '·마감 소진' : ''}] 온라인 ${plan.bets.length - nOff}장 신규 · 누적 ${won(total)} / 현재 상한 ${won(plan.cap)}`
     + (plan.weekend ? ` | 주말 오프라인 ${nOff}장 신규 · 누적 ${won(plan.offline.spent)} / 현재 상한 ${won(plan.offline.cap)}` : ''));
   const kst = (t) => new Date(new Date(t).getTime() + 9 * 3600e3).toISOString().slice(5, 16).replace('T', ' ');
   for (const s of plan.bets) {
@@ -219,6 +227,89 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
       log(`       - ${kst(g.game_ts)} ${g.league_short} ${g.home} vs ${g.away} ${g.bet_name || ''}${g.handi ? ` ${g.handi}` : ''} → ${[g.txt_w, g.txt_d, g.txt_l][l.pick_idx] || l.pick_idx} ${l.odds} (${Math.round(l.model_prob * 100)}%)`);
     }
   }
+  if (process.env.BOT_DRY !== '1') await notifyRound(gmTs, gOf, plan.bets, prevBets || [], analyses, newKeys, deepErrors);
+}
+
+const hm = (t) => new Date(new Date(t).getTime() + 9 * 3600e3).toISOString().slice(11, 16);
+const md = (t) => new Date(new Date(t).getTime() + 9 * 3600e3).toISOString().slice(5, 16).replace('T', ' ');
+const pctS = (p) => `${Math.round(Number(p) * 100)}%`;
+const deltaS = (d) => (d ? ` ${d > 0 ? '+' : ''}${Math.round(d * 100)}%p` : '');
+
+/** 이번 배치 알림: 산 슬립 · 새로 한 심층분석 · 분석 실패 (텔레그램 설정 없으면 조용히 건너뜀) */
+async function notifyRound(gmTs, gOf, bets, prevBets, analyses, newKeys, errors) {
+  const st = loadState(); const t = Date.now();
+  const verdictOf = (gid, pi) => { for (const a of analyses.values()) { const v = (a.legs || []).find((x) => x.game_id === gid && x.pick_idx === pi); if (v) return v; } return null; };
+  for (const b of bets) {
+    const legs = b.legs.map((l) => ({ ...l, g: gOf.get(l.game_id) }));
+    const deadline = Math.min(...legs.map((l) => buyDeadline(l.g.game_ts)));
+    const lines = legs.map((l, i) => {
+      const v = verdictOf(l.game_id, l.pick_idx);
+      return `${i + 1}) ${md(l.g.game_ts)} ${l.g.league_short} ${l.g.home} vs ${l.g.away}\n   ${legMeaning(l.g, l.pick_idx)} · ${l.odds} · ${pctS(l.model_prob)}${v ? ` · ${v.stance}${deltaS(v.delta)}` : ''}${v?.why ? `\n   ${v.why}` : ''}`;
+    });
+    await telegram(env, `◈ Claude 배팅 · ${gmTs}회차\n${b.stake.toLocaleString('ko-KR')}원 · ${b.total_odds}배 · 적중확률 ${pctS(b.model_prob)} · ${b.legs.length}폴\n구매 마감 ≈ ${hm(deadline)} (가장 이른 경기, 킥오프 30분 전·23시 기준)\n\n${lines.join('\n')}\n\n모의 배팅 기록입니다.`, { log });
+  }
+  if (newKeys.size) {
+    const bought = new Set([...prevBets, ...bets].flatMap((b) => (b.legs || []).map((l) => `${l.game_id}:${l.pick_idx}`)));
+    const ms = [...newKeys].map((k) => analyses.get(k)).filter(Boolean);
+    const cnt = { 유리: 0, 중립: 0, 불리: 0 };
+    const rows = ms.map((m) => {
+      const legs = (m.legs || []).map((v) => { cnt[v.stance] = (cnt[v.stance] || 0) + 1; const g = gOf.get(v.game_id); return `   ${bought.has(`${v.game_id}:${v.pick_idx}`) ? '◈' : '◇'} ${g ? legMeaning(g, v.pick_idx) : v.pick_idx} · ${v.stance}${deltaS(v.delta)}`; });
+      const g0 = gOf.get(m.legs?.[0]?.game_id);
+      return `· ${g0 ? `${md(g0.game_ts)} ` : ''}${m.home} vs ${m.away}\n${legs.join('\n')}${m.summary ? `\n   ${m.summary}` : ''}`;
+    });
+    await telegram(env, `🔍 심층분석 ${ms.length}경기 · ${gmTs}회차 (유리 ${cnt.유리} · 중립 ${cnt.중립} · 불리 ${cnt.불리})\n◈ = 배팅에 넣음, ◇ = 분석만\n\n${rows.join('\n\n')}`, { log, silent: true });
+  }
+  for (const kind of [...new Set(errors.map((e) => e.kind))]) {
+    const key = `err_${kind}`; const gap = kind === 'other' ? 1 : 3;
+    if (st[key] && t - st[key] < gap * 3600e3) continue; // 같은 종류는 몇 시간에 한 번만
+    const e = errors.find((x) => x.kind === kind);
+    const msg = kind === 'login' ? '⚠️ Claude 로그인이 막혀 심층분석을 못 했습니다. 분석이 안 된 경기는 배팅하지 않습니다.\nPC 터미널에서 claude 를 실행해 /login 으로 다시 로그인해 주세요.'
+      : kind === 'limit' ? '⏳ Claude 구독 사용량 한도로 심층분석이 멈췄습니다. 분석이 안 된 경기는 배팅하지 않고, 한도가 풀리면 다음 배치부터 다시 합니다.'
+      : `⚠️ 심층분석 일부 실패(${gmTs}회차). 분석이 안 된 경기는 배팅하지 않습니다.\n${e.message.slice(0, 300)}`;
+    if (await telegram(env, msg, { log })) st[key] = t;
+  }
+  saveState(st);
+}
+
+/** 배치마다: Claude CLI 로그인 상태(만료 48시간 전 하루 한 번 경고, 로그아웃이면 3시간마다) */
+async function notifyAuth() {
+  if (process.env.DEEP === '0') return;
+  const st = loadState(); const t = Date.now();
+  const a = await claudeAuthStatus(claudeBin());
+  const day = new Date(t + 9 * 3600e3).toISOString().slice(0, 10);
+  if (a.error || !a.loggedIn) {
+    log(`Claude CLI 로그인 확인 실패: ${a.error || '로그아웃 상태'}`);
+    if (!st.authBad || t - st.authBad > 3 * 3600e3) { if (await telegram(env, `⚠️ Claude CLI 로그인 ${a.error ? `확인 실패: ${a.error}` : '이 풀렸습니다'}. 심층분석·배팅이 멈춥니다.\nPC 터미널에서 claude 를 실행해 /login 해 주세요.`, { log })) st.authBad = t; }
+  } else {
+    delete st.authBad;
+    const left = a.loginExpiresAt ? new Date(a.loginExpiresAt).getTime() - t : Infinity;
+    if (left < 48 * 3600e3 && st.authWarnDay !== day) {
+      if (await telegram(env, `🔑 Claude CLI 로그인이 ${md(a.loginExpiresAt)}(KST)에 만료됩니다(약 ${Math.max(0, Math.round(left / 3600e3))}시간 남음).\n그 전에 PC 터미널에서 claude 실행 → /login 으로 갱신해 주세요.`, { log })) st.authWarnDay = day;
+    }
+  }
+  saveState(st);
+}
+
+/** 결과가 난 Claude 슬립 알림(적중/낙첨, 한 번씩). 처음 켤 때는 이미 끝난 슬립을 알리지 않고 표시만 해 둔다. */
+async function notifySettled() {
+  const since = new Date(Date.now() - 14 * 86400e3).toISOString();
+  const { data, error } = await db.from(TABLES.protoBotBets)
+    .select(`id, stake, total_odds, model_prob, reason, placed_ts, round:${TABLES.protoRounds}(gm_ts), legs:${TABLES.protoBotBetLegs}(game_id, pick_idx, odds, game:${TABLES.protoGames}(home, away, game_ts, league_short, bet_type_id, bet_name, handi, txt_w, txt_d, txt_l, result_idx, result_score))`)
+    .gte('placed_ts', since).order('id');
+  if (error || !data) return;
+  const st = loadState(); const done = new Set(st.settled || []);
+  const first = !st.settledInit;
+  for (const b of data) {
+    if (done.has(b.id)) continue;
+    const s = settleBet(b);
+    if (s.status === 'pending') continue;
+    done.add(b.id);
+    if (first) continue;
+    const head = s.status === 'won' ? '✅ 적중' : s.status === 'lost' ? '❌ 낙첨' : '↩️ 적중특례(환불)';
+    const legs = s.legs.map((l) => `${l.result === 'hit' ? 'O' : l.result === 'miss' ? 'X' : '-'} ${l.game.home} vs ${l.game.away} · ${legMeaning(l.game, l.pick_idx)} ${l.odds}${l.game.result_score ? ` (${l.game.result_score})` : ''}`);
+    await telegram(env, `${head} · Claude 슬립 #${b.id} (${b.round?.gm_ts}회차)\n${Number(b.stake).toLocaleString('ko-KR')}원 · ${s.effOdds}배 → ${(s.payout || 0).toLocaleString('ko-KR')}원\n${legs.join('\n')}`, { log, silent: true });
+  }
+  saveState({ ...loadState(), settled: [...done].slice(-500), settledInit: true });
 }
 
 /** logs/deep 회차 캐시 → proto_deep upsert. bought = 이 회차 Claude 슬립(기존 + 이번)에 든 레그. */
@@ -318,6 +409,17 @@ async function retroRound(roundId, gmTs) {
   log(`   ${gmTs} 복기 ${updates.length}건 (오답 ${cnt.luck + cnt.close + cnt.read}: 변수 ${cnt.luck} · 근소 ${cnt.close} · 판단 실패 ${cnt.read} · 경기 기록 ${ctxOf.size}경기)`);
 }
 
+// ---- 동시 실행 잠금: 심층분석으로 배치가 길어져 매시 배치·수동 실행이 겹치면 같은 예산으로 두 번 살 수 있다 ----
+// (저장 없는 BOT_DRY는 잠그지 않는다. 55분 넘은 잠금은 죽은 배치로 보고 무시)
+const LOCK = new URL('../logs/proto-batch.lock', import.meta.url);
+if (process.env.BOT_DRY !== '1') {
+  mkdirSync(new URL('../logs/', import.meta.url), { recursive: true });
+  let age = Infinity; try { age = Date.now() - statSync(LOCK).mtimeMs; } catch { /* 잠금 없음 */ }
+  if (age < 55 * 60e3) { log(`다른 배치가 실행 중(잠금 ${Math.round(age / 60e3)}분 전) — 이번 실행은 건너뜀`); process.exit(0); }
+  writeFileSync(LOCK, String(process.pid));
+  process.on('exit', () => { try { unlinkSync(LOCK); } catch { /* 이미 없음 */ } });
+}
+
 // ---- 대상 회차 ----
 const args = process.argv.slice(2).map(Number).filter(Boolean);
 const targets = new Map(args.map((t) => [t, null]));
@@ -335,6 +437,8 @@ if (!args.length) {
   }
 }
 log(`대상 회차: ${[...targets.keys()].join(', ') || '없음'}`);
+if (process.env.BOT_DRY !== '1') await notifyAuth().catch((e) => log(`로그인 확인 오류: ${e.message}`));
 for (const [gmTs, saleEnd] of [...targets].sort((a, b) => a[0] - b[0])) {
   try { await processRound(gmTs, saleEnd); } catch (e) { log(`${gmTs} 실패: ${e.message}`); process.exitCode = 1; }
 }
+if (process.env.BOT_DRY !== '1') await notifySettled().catch((e) => log(`결과 알림 오류: ${e.message}`));

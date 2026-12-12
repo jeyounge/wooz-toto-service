@@ -76,3 +76,21 @@ test('deepRows: 캐시 → proto_deep 행 (이 회차 게임만, 산 레그는 b
   assert.equal(rows.length, 1);
   assert.equal(rows[0].bought, true); assert.equal(rows[0].match.form, 'f'); assert.equal(rows[0].model_prob, 0.5); assert.equal(rows[0].round_id, 7);
 });
+
+test('deepStats: 판정별·배팅 여부별 적중률·예상·회수율 (미확정·특례 제외)', async () => {
+  const { deepStats } = await import('../src/lib/proto/deep.js');
+  const rows = [
+    { stance: '유리', bought: true, pick_idx: 0, odds: 2, model_prob: 0.5, delta: 0.05, result_idx: 0 },
+    { stance: '유리', bought: false, pick_idx: 1, odds: 4, model_prob: 0.25, delta: 0.02, result_idx: 0 },
+    { stance: '불리', bought: false, pick_idx: 2, odds: 1.8, model_prob: 0.55, delta: -0.04, result_idx: 2 },
+    { stance: '중립', bought: true, pick_idx: 0, odds: 1.5, model_prob: 0.66, delta: 0, result_idx: null },
+    { stance: '중립', bought: false, pick_idx: 0, odds: 1.5, model_prob: 0.66, delta: 0, result_idx: 4 },
+  ];
+  const by = Object.fromEntries(deepStats(rows).map((r) => [r.key, r]));
+  assert.equal(by['전체'].n, 5); assert.equal(by['전체'].settled, 3); assert.equal(by['전체'].hit, 2);
+  close(by['유리'].rate, 0.5); close(by['유리'].exp, 0.375); close(by['유리'].adjExp, 0.41); close(by['유리'].roi, 1);
+  close(by['불리'].roi, 1.8);
+  assert.equal(by['중립'].settled, 0); assert.equal(by['중립'].rate, null);
+  assert.equal(by['배팅함'].n, 2); assert.equal(by['배팅함'].settled, 1);
+  assert.equal(by['배팅 안 함'].settled, 2);
+});

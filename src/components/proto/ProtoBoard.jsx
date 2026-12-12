@@ -8,6 +8,7 @@ import BetSlip from '@/components/proto/BetSlip';
 import { recommendCombos } from '@/lib/proto/combos';
 import { contrarianIdx } from '@/lib/proto/analysis';
 import DeepPanel, { DEEP_MARK, DEEP_TEXT, SKIP_MARK, SKIP_TEXT } from './DeepPanel';
+import DeepStats from './DeepStats';
 
 const SPORT_ORDER = ['SC', 'BK', 'VL', 'BS'];
 const SPORT_LABEL = { SC: '축구', BK: '농구', VL: '배구', BS: '야구' };
@@ -368,7 +369,7 @@ function AccuracyPanel({ acc }) {
   );
 }
 
-export default function ProtoBoard({ round, games, rounds, accuracy }) {
+export default function ProtoBoard({ round, games, rounds, accuracy, deepStats }) {
   const router = useRouter();
   const sports = useMemo(() => SPORT_ORDER.filter((c) => games.some((g) => g.sport_code === c)), [games]);
   const [sport, setSport] = useState(sports[0] || 'SC');
@@ -549,6 +550,8 @@ export default function ProtoBoard({ round, games, rounds, accuracy }) {
       </div>
 
       <AccuracyPanel acc={accuracy} />
+
+      <DeepStats stats={deepStats} />
 
       <StrategyPanel list={accuracy?.strategies} />
 

@@ -6,12 +6,14 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { legMeaning, legKey, normVerdict } from '../../src/lib/proto/deep.js';
+import { errorKind } from './notify.mjs';
 
 const DEEP_DIR = new URL('../../logs/deep/', import.meta.url);
 const TTL_H = Number(process.env.DEEP_TTL_H || 3); // v8: 마감 2시간 전부터 사므로 분석도 3시간 안 것만 재사용
 const TIMEOUT_MS = Number(process.env.DEEP_TIMEOUT_MS || 12 * 60e3);
+const CHUNK = Number(process.env.DEEP_CHUNK || 4); // claude -p 한 번에 분석할 경기 수 (많이 넣으면 느리고 품질이 떨어짐)
 
-function claudeBin() {
+export function claudeBin() {
   if (process.env.CLAUDE_BIN) return process.env.CLAUDE_BIN;
   const exe = join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude');
   return existsSync(exe) ? exe : 'claude';
@@ -78,9 +80,11 @@ export function loadCache(gmTs) { try { return JSON.parse(readFileSync(cachePath
 function saveCache(gmTs, c) { mkdirSync(DEEP_DIR, { recursive: true }); writeFileSync(cachePath(gmTs), JSON.stringify(c, null, 1)); }
 
 /**
- * 후보 레그 → 경기별 심층분석. 캐시에 있고 그 레그 판정까지 있으면 재사용, 없으면 모아서 claude -p 한 번.
+ * 후보 레그 → 경기별 심층분석. 캐시에 있고 그 레그 판정까지 있으면 재사용, 없으면 CHUNK경기씩 claude -p.
+ * 넘긴 순서대로 분석한다(살 후보를 앞에). 한 묶음이 실패해도 나머지는 계속, 로그인·사용량 한도 오류면 거기서 멈춘다.
  * @param {Array<{game, pick_idx, odds, prob}>} legs
  * @returns {Promise<Map<string, object>>} matchKey → {key, form, news, …, legs:[{game_id,pick_idx,stance,delta,why}], ts}
+ *   Map에 .fresh(이번에 새로 분석한 matchKey Set) · .errors(Error[], e.kind = login|limit|other)를 붙인다.
  */
 export async function deepAnalyze(gmTs, legs, { now = Date.now(), log } = {}) {
   const cache = loadCache(gmTs);
@@ -96,11 +100,19 @@ export async function deepAnalyze(gmTs, legs, { now = Date.now(), log } = {}) {
     const c = cache[m.key];
     return !fresh(c) || m.legs.some((l) => !c.legs?.some((v) => v.game_id === l.game.id && v.pick_idx === l.pick_idx));
   });
-  if (need.length) {
-    log?.(`   심층분석 요청: ${need.map((m) => `${m.game.home} vs ${m.game.away}`).join(' · ')} (${need.reduce((a, m) => a + m.legs.length, 0)}레그)`);
-    const parsed = extractJson(await runClaude(buildPrompt(need), log));
+  const fresh_ = new Set(); const errors = [];
+  for (let i = 0; i < need.length; i += CHUNK) {
+    const part = need.slice(i, i + CHUNK);
+    log?.(`   심층분석 요청: ${part.map((m) => `${m.game.home} vs ${m.game.away}`).join(' · ')} (${part.reduce((a, m) => a + m.legs.length, 0)}레그)`);
+    let parsed;
+    try { parsed = extractJson(await runClaude(buildPrompt(part), log)); } catch (e) {
+      e.kind = errorKind(e.message); errors.push(e);
+      log?.(`   심층분석 실패(${e.kind}): ${e.message}`);
+      if (e.kind !== 'other') break; // 로그인 만료·사용량 한도면 다음 묶음도 실패한다
+      continue;
+    }
     for (const m of parsed.matches || []) {
-      const want = need.find((x) => x.key === m.key) || need.find((x) => x.legs.some((l) => (m.legs || []).some((v) => Number(v.game_id) === l.game.id)));
+      const want = part.find((x) => x.key === m.key) || part.find((x) => x.legs.some((l) => (m.legs || []).some((v) => Number(v.game_id) === l.game.id)));
       if (!want) continue;
       cache[want.key] = {
         key: want.key, home: want.game.home, away: want.game.away, ts: now,
@@ -111,12 +123,22 @@ export async function deepAnalyze(gmTs, legs, { now = Date.now(), log } = {}) {
           return { game_id: Number(v.game_id), pick_idx: Number(v.pick_idx), ...normVerdict(v), odds: src?.odds ?? null, prob: src?.prob ?? null };
         }),
       };
+      fresh_.add(want.key);
     }
     saveCache(gmTs, cache);
   }
   const res = new Map();
   for (const key of byMatch.keys()) if (fresh(cache[key])) res.set(key, cache[key]);
+  res.fresh = fresh_; res.errors = errors;
   return res;
+}
+
+/** 이 레그의 분석 상태: 'fresh'(캐시가 TTL 안이고 레그 판정 있음) | 'stale'(분석했지만 오래됨·레그 없음) | 'none'(처음) */
+export function legState(cache, l, now = Date.now()) {
+  const c = cache[matchKey(l.game)];
+  if (!c) return 'none';
+  const has = c.legs?.some((v) => v.game_id === l.game.id && v.pick_idx === l.pick_idx);
+  return has && now - c.ts < TTL_H * 3600e3 ? 'fresh' : 'stale';
 }
 
 /** 경기별 분석 Map → applyDeep용 레그 판정 Map */

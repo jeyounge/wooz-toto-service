@@ -98,3 +98,29 @@ export function legMeaning(g, i) {
   if (String(g.bet_type_id) === '1') return `${name} '${txt}' = ${[`${g.home} 승`, '무승부', `${g.away} 승`][i]}`;
   return `${name}${h ? ` ${h}` : ''} '${txt}'`;
 }
+
+/**
+ * 심층분석 성적: proto_deep 행(+ 게임 결과) → 판정별·배팅 여부별 적중·회수율.
+ * rows: [{stance, bought, pick_idx, odds, model_prob, delta, result_idx}] — result_idx null(미확정)·4(적중특례)는 확정에서 뺀다.
+ * exp = 배당 기준 예상 적중률(분석 전), adjExp = Claude 보정 후 예상, roi = 레그마다 1씩 샀다면 환급/확정 수(1.00 = 본전).
+ * 판정이 쓸모 있다면: 유리의 실제 적중률이 exp보다 높고 불리는 낮아야 한다.
+ */
+export const DEEP_STAT_KEYS = ['전체', '유리', '중립', '불리', '배팅함', '배팅 안 함'];
+export function deepStats(rows = []) {
+  const acc = Object.fromEntries(DEEP_STAT_KEYS.map((k) => [k, { n: 0, settled: 0, hit: 0, prob: 0, adj: 0, ret: 0 }]));
+  for (const r of rows) {
+    for (const k of ['전체', r.stance, r.bought ? '배팅함' : '배팅 안 함']) {
+      const a = acc[k]; if (!a) continue;
+      a.n++;
+      if (r.result_idx == null || Number(r.result_idx) === 4) continue;
+      a.settled++;
+      const p = Number(r.model_prob) || 0;
+      a.prob += p; a.adj += Math.max(0, Math.min(1, p + (Number(r.delta) || 0)));
+      if (Number(r.result_idx) === Number(r.pick_idx)) { a.hit++; a.ret += Number(r.odds) || 0; }
+    }
+  }
+  return DEEP_STAT_KEYS.map((key) => {
+    const a = acc[key]; const s = a.settled;
+    return { key, n: a.n, settled: s, hit: a.hit, rate: s ? a.hit / s : null, exp: s ? a.prob / s : null, adjExp: s ? a.adj / s : null, roi: s ? a.ret / s : null };
+  });
+}

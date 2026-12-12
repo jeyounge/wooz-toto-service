@@ -6,7 +6,7 @@ import { TABLES } from './tables.js';
 import { MODEL_VERSION } from './proto/predict.js';
 import { aggregateAccuracy } from './proto/accuracy.js';
 import { diagnose } from './proto/analysis.js';
-import { parseDeepReason } from './proto/deep.js';
+import { parseDeepReason, deepStats } from './proto/deep.js';
 
 const GAME_COLS = `id, match_seq, sport_code, sport, league_code, league, league_short, home, away, game_ts, end_ts,
   bet_type_id, bet_type, bet_name, handi, txt_w, txt_d, txt_l, odds_w, odds_d, odds_l, bets_w, bets_d, bets_l,
@@ -103,6 +103,20 @@ export async function getProtoAccuracy() {
   const gs = games.map(withPred);
   // 전략 장부: 결과 확정 전 게임을 단폴 1단위로 샀다고 가정한 누적 수익률 (돈을 걸지 않고 전략을 검증)
   return { ...aggregateAccuracy(gs), strategies: diagnose(gs).strategies };
+}
+
+/** 0011 proto_deep 전체 + 게임 결과 → 심층분석 성적(판정별·배팅 여부별). 0011 미적용·오류면 null. */
+export async function getProtoDeepStats() {
+  const s = await createClient();
+  const rows = [];
+  for (let from = 0; from < 50000; from += 1000) {
+    const { data, error } = await s.from(TABLES.protoDeep)
+      .select(`stance, bought, pick_idx, odds, model_prob, delta, game:${TABLES.protoGames}(result_idx)`).order('id').range(from, from + 999);
+    if (error) return null;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return deepStats(rows.map((r) => ({ ...r, result_idx: r.game?.result_idx ?? null })));
 }
 
 /**

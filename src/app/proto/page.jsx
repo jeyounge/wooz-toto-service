@@ -1,4 +1,4 @@
-import { getProtoRounds, getProtoRoundDetail, getProtoAccuracy } from '@/lib/protoQueries';
+import { getProtoRounds, getProtoRoundDetail, getProtoAccuracy, getProtoDeepStats } from '@/lib/protoQueries';
 import ProtoBoard from '@/components/proto/ProtoBoard';
 import ProtoPending from '@/components/proto/ProtoPending';
 
@@ -9,13 +9,13 @@ export const metadata = {
 };
 
 export default async function ProtoPage() {
-  let detail, rounds, accuracy;
+  let detail, rounds, accuracy, deepStats;
   try {
-    [detail, rounds, accuracy] = await Promise.all([getProtoRoundDetail(null), getProtoRounds(), getProtoAccuracy()]);
+    [detail, rounds, accuracy, deepStats] = await Promise.all([getProtoRoundDetail(null), getProtoRounds(), getProtoAccuracy(), getProtoDeepStats()]);
   } catch {
     // 테이블 생성(0007 마이그레이션) 전이거나 일시 오류 — 페이지는 깨지지 않게
     return <ProtoPending message="데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요." />;
   }
   if (!detail) return <ProtoPending />;
-  return <ProtoBoard round={detail.round} games={detail.games} rounds={rounds} accuracy={accuracy} />;
+  return <ProtoBoard round={detail.round} games={detail.games} rounds={rounds} accuracy={accuracy} deepStats={deepStats} />;
 }
