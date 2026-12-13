@@ -4,7 +4,7 @@
 //   PREDICT=0 이면 예측 갱신 생략, NOESPN=1 이면 해외 배당·경기 기록 생략, RETRO=0 이면 복기 생략, BOT=0 이면 Claude 배팅 생략.
 //   BOT_LEAGUE=남농월예 / BOT_SPORT=SC / BOT_UNTIL=2026-11-27T15:00+09:00 을 주면 이번 배치의 Claude 배팅 후보를 그 리그(league_short)·종목(sport_code)·킥오프 시각까지로 한정한다(요청 경기만 살 때).
 //   DEEP=0 이면 2단계 심층분석(claude -p) 없이 배당만으로 산다(기본: 심층분석 후 구매, 실패하면 그 배치는 안 삼).
-//   DEEP_SCAN_MAX=8: 살 후보 외에 미리 분석할 경기 수(구매 마감 6시간 전부터 EV 상위, 배치당). 분석만 한 경기도 proto_deep에 남는다.
+//   DEEP_SCAN_MAX=4: 살 후보 외에 미리 분석할 새 경기 수(구매 마감 6시간 전부터 EV 상위, 배치당). 분석만 한 경기도 proto_deep에 남는다. 3시간 지난 분석은 살 슬립에 들 때만 다시 한다(사용량 절약).
 //   텔레그램: .env.local TELEGRAM_BOT_TOKEN · TELEGRAM_CHAT_ID 가 있으면 배팅·구매 마감 리마인더·분석·결과·실패·로그인 만료를 알린다(NOTIFY=0 이면 끔).
 //   BOT_REQUEST="UCL 예외" 이면 요청 칸: 회차 예산과 별도로 BOT_REQUEST_STAKE(기본 1만원) 한 장, BOT_REQUEST_LEGS(기본 3-4)폴, '요청 · …' 표시.
 //   BOT_POOL=offline|online 이면 그 칸만 산다(기본 둘 다. 오프라인 칸은 금·토·일만 열림). BOT_DRY=1 이면 살 슬립을 로그로만 보여 주고 저장하지 않는다(BOT_NOW=2026-12-12T21:05+09:00 으로 그 시각 배치 시뮬레이션).
@@ -173,13 +173,14 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
     // → 불리 레그 막고 확률 보정 → 같은 규칙으로 다시. 새로 들어온 경기는 다시 분석(최대 3번). 안 산 후보의 분석도 proto_deep에 남는다.
     // 살 후보를 먼저 분석하고(deepAnalyze는 넘긴 순서대로 4경기씩), 일부 묶음이 실패하면 분석 안 된 레그가 낀 슬립만 안 산다.
     const legsOf = (p) => p.bets.flatMap((b) => b.legs.map((l) => ({ game: gOf.get(l.game_id), pick_idx: l.pick_idx, odds: l.odds, prob: l.model_prob })));
-    // 미리 분석: 창 안 후보 전부 중 캐시가 살아 있는 건 그대로 쓰고(비용 없음), 새로 분석할 경기는 처음 보는 경기 → 오래된 경기 순으로 DEEP_SCAN_MAX경기
-    const scanMax = Number(process.env.DEEP_SCAN_MAX || 8);
+    // 미리 분석: 창 안 후보 전부 중 캐시가 살아 있는 건 그대로 쓰고(비용 없음), 처음 보는 경기만 DEEP_SCAN_MAX경기 새로 분석한다.
+    // 3시간 지난(stale) 분석은 미리 분석에서 다시 하지 않는다 — 살 슬립 레그(legsOf(plan))일 때만 다시 확인(12/13 사용자: 구독 사용량 절약, 배치당 8→4경기)
+    const scanMax = Number(process.env.DEEP_SCAN_MAX || 4);
     const cache0 = loadCache(gmTs);
     const scanAll = deepScanLegs(games, { now: botNow, prevBets: prevBets || [], policy, domesticCal, onlyGameIds: only, maxMatches: 60 });
-    const staleKeys = []; const st = (l) => legState(cache0, l, now);
-    for (const want of ['none', 'stale']) for (const l of scanAll) { const k = matchKey(l.game); if (st(l) === want && !staleKeys.includes(k) && staleKeys.length < scanMax) staleKeys.push(k); }
-    const scan = scanAll.filter((l) => st(l) === 'fresh' || staleKeys.includes(matchKey(l.game)));
+    const newScanKeys = []; const st = (l) => legState(cache0, l, now);
+    for (const l of scanAll) { const k = matchKey(l.game); if (st(l) === 'none' && !newScanKeys.includes(k) && newScanKeys.length < scanMax) newScanKeys.push(k); }
+    const scan = scanAll.filter((l) => st(l) === 'fresh' || newScanKeys.includes(matchKey(l.game)));
     const pool = [];
     for (const l of [...legsOf(plan), ...scan]) if (!pool.some((x) => x.game.id === l.game.id && x.pick_idx === l.pick_idx)) pool.push(l);
     for (let pass = 0; pass < 3; pass++) {
