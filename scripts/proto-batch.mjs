@@ -3,7 +3,8 @@
 //   인자 없으면: 발매 중 회차 + 결과 대기 경기가 남은 최근 회차를 자동 처리.
 //   PREDICT=0 이면 예측 갱신 생략, NOESPN=1 이면 해외 배당·경기 기록 생략, RETRO=0 이면 복기 생략, BOT=0 이면 Claude 배팅 생략.
 //   BOT_LEAGUE=남농월예 / BOT_SPORT=SC / BOT_UNTIL=2026-11-27T15:00+09:00 을 주면 이번 배치의 Claude 배팅 후보를 그 리그(league_short)·종목(sport_code)·킥오프 시각까지로 한정한다(요청 경기만 살 때).
-//   DEEP=0 이면 2단계 심층분석(claude -p) 없이 배당만으로 산다(기본: 심층분석 후 구매, 실패하면 그 배치는 안 삼).
+//   DEEP=0 이면 심층분석(claude -p)을 아예 돌리지 않는다. v9부터 심층분석은 기록 전용(BOT_POLICY.deepApply=false)이라
+//   분석이 실패하거나 CLI 로그인이 풀려 있어도 배당 기준으로 산다(v7~v8은 분석 실패 시 그 배치 구매 중단).
 //   DEEP_SCAN_MAX=4: 살 후보 외에 미리 분석할 새 경기 수(구매 마감 6시간 전부터 EV 상위, 배치당). 분석만 한 경기도 proto_deep에 남는다. 3시간 지난 분석은 살 슬립에 들 때만 다시 한다(사용량 절약).
 //   텔레그램: .env.local TELEGRAM_BOT_TOKEN · TELEGRAM_CHAT_ID 가 있으면 배팅·구매 마감 리마인더·분석·결과·실패·로그인 만료를 알린다(NOTIFY=0 이면 끔).
 //   BOT_REQUEST="UCL 예외" 이면 요청 칸: 회차 예산과 별도로 BOT_REQUEST_STAKE(기본 1만원) 한 장, BOT_REQUEST_LEGS(기본 3-4)폴, '요청 · …' 표시.
@@ -165,13 +166,15 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
   const base = { now: botNow, prevBets: prevBets || [], domesticCal, onlyGameIds: only, pools, policy };
   let plan = planBotBets(games, base);
   const gOf = new Map(games.map((g) => [g.id, g]));
-  const deepOn = process.env.DEEP !== '0' && !plan.closed;
+  // v9: 로그인이 풀린 게 확인되면(notifyAuth) claude -p를 부르지 않는다 — 매시 실패만 쌓이고, 구매는 배당 기준으로 계속
+  const deepOn = process.env.DEEP !== '0' && !plan.closed && authOk !== false;
+  const applyOn = !!BOT_POLICY.deepApply; // v9 false: 분석은 기록·표시만, 살 슬립은 배당 기준 그대로
   const newKeys = new Set(); const deepErrors = [];
   let analyses = new Map();
   if (deepOn) {
     // v8.1 2단계: 살 후보(구매 창) + 미리 분석 후보(구매 마감 6시간 전부터 EV 상위 DEEP_SCAN_MAX경기)를 심층분석
     // → 불리 레그 막고 확률 보정 → 같은 규칙으로 다시. 새로 들어온 경기는 다시 분석(최대 3번). 안 산 후보의 분석도 proto_deep에 남는다.
-    // 살 후보를 먼저 분석하고(deepAnalyze는 넘긴 순서대로 4경기씩), 일부 묶음이 실패하면 분석 안 된 레그가 낀 슬립만 안 산다.
+    // 살 후보를 먼저 분석하고(deepAnalyze는 넘긴 순서대로 4경기씩), 일부 묶음이 실패하면 분석 안 된 레그가 낀 슬립만 안 산다(v7~v8, applyOn).
     const legsOf = (p) => p.bets.flatMap((b) => b.legs.map((l) => ({ game: gOf.get(l.game_id), pick_idx: l.pick_idx, odds: l.odds, prob: l.model_prob })));
     // 미리 분석: 창 안 후보 전부 중 캐시가 살아 있는 건 그대로 쓰고(비용 없음), 처음 보는 경기만 DEEP_SCAN_MAX경기 새로 분석한다.
     // 3시간 지난(stale) 분석은 미리 분석에서 다시 하지 않는다 — 살 슬립 레그(legsOf(plan))일 때만 다시 확인(12/13 사용자: 구독 사용량 절약, 배치당 8→4경기)
@@ -183,24 +186,27 @@ async function botRound(roundId, gmTs, gameRows, idOf, preds) {
     const scan = scanAll.filter((l) => st(l) === 'fresh' || newScanKeys.includes(matchKey(l.game)));
     const pool = [];
     for (const l of [...legsOf(plan), ...scan]) if (!pool.some((x) => x.game.id === l.game.id && x.pick_idx === l.pick_idx)) pool.push(l);
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < (applyOn ? 3 : 1); pass++) {
       const legs = (pass === 0 ? pool : legsOf(plan)).filter((l) => !analyses.get(matchKey(l.game))?.legs?.some((v) => v.game_id === l.game.id && v.pick_idx === l.pick_idx));
       if (!legs.length) break;
       const got = await deepAnalyze(gmTs, legs, { now, log });
       for (const [k, v] of got) analyses.set(k, v);
       for (const k of got.fresh || []) newKeys.add(k);
       deepErrors.push(...(got.errors || []));
-      const adj = applyDeep(games, verdictMap(analyses));
-      plan = planBotBets(adj.games, { ...base, blockedLegs: adj.blocked });
+      if (applyOn) {
+        const adj = applyDeep(games, verdictMap(analyses));
+        plan = planBotBets(adj.games, { ...base, blockedLegs: adj.blocked });
+      }
       if ((got.errors || []).some((e) => e.kind !== 'other')) break;
     }
     if (deepErrors.length) process.exitCode = 1;
     if (!plan.bets.length && analyses.size) log(`   ${gmTs} 심층분석 ${analyses.size}경기(새로 ${newKeys.size}) — 살 슬립 없음(분석은 기록)`);
-    // 분석이 안 된 레그가 남은 슬립은 사지 않는다. 산 슬립에는 경기별 분석을 reason 뒤에 붙인다.
+    // 산 슬립에는 경기별 분석을 reason 뒤에 붙인다. v7~v8(applyOn)은 분석이 안 된 레그가 남은 슬립을 사지 않았다.
+    // v9는 분석이 일부·전부 실패해도 산다 — 분석된 경기만 붙인다.
     const vm = verdictMap(analyses);
-    plan.bets = plan.bets.filter((b) => b.legs.every((l) => vm.has(`${l.game_id}:${l.pick_idx}`))).map((b) => {
-      const matches = [...new Set(b.legs.map((l) => matchKey(gOf.get(l.game_id))))].map((k) => analyses.get(k));
-      return { ...b, reason: encodeDeepReason(`${b.reason} · 심층분석`, { v: 1, matches }) };
+    plan.bets = plan.bets.filter((b) => !applyOn || b.legs.every((l) => vm.has(`${l.game_id}:${l.pick_idx}`))).map((b) => {
+      const matches = [...new Set(b.legs.map((l) => matchKey(gOf.get(l.game_id))))].map((k) => analyses.get(k)).filter(Boolean);
+      return matches.length ? { ...b, reason: encodeDeepReason(`${b.reason} · 심층분석`, { v: 1, matches }) } : b;
     });
   }
   for (const s of process.env.BOT_DRY === '1' ? [] : plan.bets) {
@@ -264,23 +270,28 @@ async function notifyRound(gmTs, gOf, bets, prevBets, analyses, newKeys, errors)
     const key = `err_${kind}`; const gap = kind === 'other' ? 1 : 3;
     if (st[key] && t - st[key] < gap * 3600e3) continue; // 같은 종류는 몇 시간에 한 번만
     const e = errors.find((x) => x.kind === kind);
-    const msg = kind === 'login' ? '⚠️ Claude 로그인이 막혀 심층분석을 못 했습니다. 분석이 안 된 경기는 배팅하지 않습니다.\nPC 터미널에서 claude 를 실행해 /login 으로 다시 로그인해 주세요.'
-      : kind === 'limit' ? '⏳ Claude 구독 사용량 한도로 심층분석이 멈췄습니다. 분석이 안 된 경기는 배팅하지 않고, 한도가 풀리면 다음 배치부터 다시 합니다.'
-      : `⚠️ 심층분석 일부 실패(${gmTs}회차). 분석이 안 된 경기는 배팅하지 않습니다.\n${e.message.slice(0, 300)}`;
+    // v9: 심층분석은 기록 전용 → 분석이 안 돼도 배당 기준으로 산다 (v7~v8은 '배팅하지 않습니다')
+    const buyNote = BOT_POLICY.deepApply ? '분석이 안 된 경기는 배팅하지 않습니다.' : 'Claude 배팅은 배당 기준으로 계속합니다(분석 기록만 빠짐).';
+    const msg = kind === 'login' ? `⚠️ Claude 로그인이 막혀 심층분석을 못 했습니다. ${buyNote}\nPC 터미널에서 claude 를 실행해 /login 으로 다시 로그인해 주세요.`
+      : kind === 'limit' ? `⏳ Claude 구독 사용량 한도로 심층분석이 멈췄습니다. ${buyNote} 한도가 풀리면 다음 배치부터 다시 분석합니다.`
+      : `⚠️ 심층분석 일부 실패(${gmTs}회차). ${buyNote}\n${e.message.slice(0, 300)}`;
     if (await telegram(env, msg, { log })) st[key] = t;
   }
   saveState(st);
 }
 
 /** 배치마다: Claude CLI 로그인 상태(만료 48시간 전 하루 한 번 경고, 로그아웃이면 3시간마다) */
+/** notifyAuth 결과: true 로그인됨 / false 로그아웃 확인 / null 모름(확인 실패·안 함) — false면 이번 배치는 심층분석을 건너뛴다 */
+let authOk = null;
 async function notifyAuth() {
   if (process.env.DEEP === '0') return;
   const st = loadState(); const t = Date.now();
   const a = await claudeAuthStatus(claudeBin());
+  authOk = a.error ? null : !!a.loggedIn;
   const day = new Date(t + 9 * 3600e3).toISOString().slice(0, 10);
   if (a.error || !a.loggedIn) {
     log(`Claude CLI 로그인 확인 실패: ${a.error || '로그아웃 상태'}`);
-    if (!st.authBad || t - st.authBad > 3 * 3600e3) { if (await telegram(env, `⚠️ Claude CLI 로그인 ${a.error ? `확인 실패: ${a.error}` : '이 풀렸습니다'}. 심층분석·배팅이 멈춥니다.\nPC 터미널에서 claude 를 실행해 /login 해 주세요.`, { log })) st.authBad = t; }
+    if (!st.authBad || t - st.authBad > 3 * 3600e3) { if (await telegram(env, `⚠️ Claude CLI 로그인 ${a.error ? `확인 실패: ${a.error}` : '이 풀렸습니다'}. 심층분석이 멈춥니다(Claude 배팅은 배당 기준으로 계속).\nPC 터미널에서 claude 를 실행해 /login 해 주세요.`, { log })) st.authBad = t; }
   } else {
     delete st.authBad;
     const left = a.loginExpiresAt ? new Date(a.loginExpiresAt).getTime() - t : Infinity;

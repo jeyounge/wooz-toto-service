@@ -57,7 +57,13 @@ function runClaude(prompt, log) {
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (code !== 0) return reject(new Error(`claude -p 종료 코드 ${code}: ${(err || out).slice(0, 300)}`));
+      // 실패해도 JSON(result에 'Not logged in' 같은 이유)이 오는 경우가 있다. 앞머리(duration·usage…)만 자르면 이유가 잘려
+      // 로그인 만료가 'other'로 분류됐다(12/20 로그아웃 동안 매시 '일부 실패'). result를 먼저 꺼내 메시지 앞에 둔다.
+      if (code !== 0) {
+        let why = '';
+        try { const j = JSON.parse(out); why = String(j.result || j.error || ''); } catch { /* JSON 아님 */ }
+        return reject(new Error(`claude -p 종료 코드 ${code}: ${(why || err || out).slice(0, 300)}`));
+      }
       try {
         const res = JSON.parse(out);
         if (res.is_error) return reject(new Error(`claude -p 오류: ${String(res.result).slice(0, 300)}`));

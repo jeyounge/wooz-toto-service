@@ -4,9 +4,11 @@ import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { saveProtoBet } from '@/app/proto/actions';
 import { comboOdds, slipModel, validateSlip, STAKE_MIN, STAKE_MAX } from '@/lib/proto/bets';
+import { slipWarnings } from '@/lib/proto/review';
 
 const won = (x) => `${Math.round(x).toLocaleString('ko-KR')}원`;
 const pct = (x, d = 1) => (x == null ? '-' : `${(x * 100).toFixed(d)}%`);
+
 
 /**
  * 배팅 슬립: 표에서 선택지를 눌러 담고, 실제 구매한 배당·금액을 적어 '내 배팅'에 기록한다.
@@ -32,7 +34,7 @@ export default function BetSlip({ round, legs, onChange }) {
     });
     const total = rows.length ? comboOdds(rows.map((r) => r.odds)) : 0;
     const m = slipModel(rows, total);
-    return { rows, total, ...m, err: rows.length ? validateSlip({ stake: Number(stake), legs: rows }) : null };
+    return { rows, total, ...m, warn: slipWarnings(rows, m.ev), err: rows.length ? validateSlip({ stake: Number(stake), legs: rows }) : null };
   }, [legs, stake]);
 
   if (!legs.length) return null;
@@ -64,7 +66,7 @@ export default function BetSlip({ round, legs, onChange }) {
               <li key={g.id} className="flex items-center gap-2 py-1.5 text-xs">
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium text-ink">{g.home} vs {g.away}</div>
-                  <div className="font-mono text-[10px] text-sub">{g.bet_type?.replace('일반 ', '')}{g.handi != null && Number(g.handi) !== 0 ? ` ${g.handi}` : ''} · <b className="text-ink">{txt}</b> · 모델 {pct(r.model_prob, 0)}</div>
+                  <div className="font-mono text-[10px] text-sub">{g.bet_type?.replace('일반 ', '')}{g.handi != null && Number(g.handi) !== 0 ? ` ${g.handi}` : ''} · <b className="text-ink">{txt}</b> · 모델 {pct(r.model_prob, 0)}{r.model_prob != null && Number(r.odds) > 1 && <> · <span className={Number(r.odds) * r.model_prob >= 1 ? 'text-pine' : Number(r.odds) * r.model_prob < 0.85 ? 'text-away' : ''} title="이 게임만의 기대 회수율 = 모델 확률 × 배당">기대 {(Number(r.odds) * r.model_prob).toFixed(2)}</span></>}</div>
                 </div>
                 <input type="number" step="0.01" min="1.01" value={r.odds} onChange={(e) => setOdds(i, e.target.value)} title="실제 구매 배당 (베트맨 배당이 바뀌었으면 고치세요)"
                   className="w-16 rounded border border-line bg-paper px-1.5 py-1 text-right font-mono text-xs tabular-nums text-ink focus:border-pine focus:outline-none" />
@@ -88,6 +90,11 @@ export default function BetSlip({ round, legs, onChange }) {
         </div>
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="메모 (선택)" maxLength={200}
           className="mt-2 w-full rounded border border-line bg-paper px-2 py-1 text-xs text-ink focus:border-pine focus:outline-none" />
+        {view.warn.length > 0 && (
+          <ul className="mt-2 space-y-1 rounded-lg border border-draw/40 bg-draw/10 p-2 text-[11px] leading-snug text-ink">
+            {view.warn.map((w) => <li key={w}>⚠ {w}</li>)}
+          </ul>
+        )}
         {view.err && <p className="mt-1 text-[11px] text-away">{view.err}</p>}
         {msg && <p className={`mt-1 text-[11px] ${msg.ok ? 'text-pine' : 'text-away'}`}>{msg.message}{msg.ok && <> · <Link href="/proto/my" className="underline">내 배팅 보기</Link></>}</p>}
         {user === null ? (

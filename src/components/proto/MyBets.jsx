@@ -7,6 +7,8 @@ import { settleBet, summarizeBets, slipSignature, copyState, COPY_STAKE_DEFAULT 
 import { deleteProtoBet, setProtoBetPayout, copyBotBet } from '@/app/proto/actions';
 import { BOT_RULES_TEXT, isOfflineBet } from '@/lib/proto/bot';
 import DeepPanel, { DEEP_MARK, DEEP_TEXT, DEEP_BG } from './DeepPanel';
+import ReviewPanel from './ReviewPanel';
+import { closingProb } from '@/lib/proto/review';
 
 const won = (x) => (x == null ? '-' : `${Math.round(x).toLocaleString('ko-KR')}원`);
 const signed = (x) => (x == null ? '-' : `${x > 0 ? '+' : ''}${Math.round(x).toLocaleString('ko-KR')}원`);
@@ -87,6 +89,18 @@ function CopyButton({ bet, copied }) {
   );
 }
 
+/** 레그 확률: 구매 시점 → 마감(킥오프 직전 마지막 예측). 킥오프 전이면 '지금'. 2%p 넘게 움직였을 때만 색을 칠한다. */
+function ClvTag({ buy, close, started }) {
+  if (buy == null || close == null) return null;
+  const d = close - Number(buy);
+  const cls = d < -0.02 ? 'text-away' : d > 0.02 ? 'text-pine' : 'text-sub';
+  return (
+    <span className={`font-mono text-[10px] tabular-nums ${cls}`} title="구매 시점 모델 확률 → 킥오프 직전 마지막 확률(마감 가격). 마감 쪽이 더 정확한 확률이라, 내려갔으면 산 가격이 나빴다는 뜻">
+      {Math.round(Number(buy) * 100)}%→{started ? '마감' : '지금'} {Math.round(close * 100)}%
+    </span>
+  );
+}
+
 function BetCard({ bet, readOnly = false, copied = null }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -102,7 +116,7 @@ function BetCard({ bet, readOnly = false, copied = null }) {
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
         <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>{st.label}</span>
         <Link href={`/proto/${bet.round_gm_ts}`} className="font-mono text-[11px] text-sub hover:text-pine">{roundLabel(bet.round_gm_ts)}</Link>
-        {bet.deep && <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${DEEP_BG} ${DEEP_TEXT}`} title="배당으로 뽑은 후보를 Claude가 최근 경기·뉴스·결장자 등으로 심층분석한 뒤 산 슬립">{DEEP_MARK} 심층분석</span>}
+        {bet.deep && <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${DEEP_BG} ${DEEP_TEXT}`} title="Claude가 최근 경기·뉴스·결장자 등을 심층분석한 기록. v7~v8은 분석으로 확률을 보정해 샀고, v9부터는 기록만 하고 배당 기준으로 삼">{DEEP_MARK} 심층분석</span>}
         {readOnly && isOfflineBet(bet) && <span className="rounded bg-draw/10 px-1.5 py-0.5 text-[11px] font-semibold text-draw" title="주말 온라인 한도(10만원)를 넘는 몫 — 판매점 구매로 기록">오프라인 구매</span>}
         <span className="font-mono text-xs tabular-nums text-ink">{bet.legs.length}게임 · 배당 {Number(bet.total_odds).toFixed(2)} · {won(bet.stake)}</span>
         {ev != null && <span className={`font-mono text-[10px] ${ev >= 1 ? 'text-pine' : 'text-sub'}`} title="구매 시점 모델 확률 × 배당">기대 {ev.toFixed(2)} · 모델 {pct(Number(bet.model_prob), 0)}</span>}
@@ -119,6 +133,7 @@ function BetCard({ bet, readOnly = false, copied = null }) {
               <span className="font-medium text-ink">{g.home} vs {g.away}</span>
               <span className="text-sub">{String(g.bet_type || '').replace('일반 ', '')}{g.handi != null && Number(g.handi) !== 0 ? ` ${g.handi}` : ''}</span>
               <span className="font-semibold text-ink">{[g.txt_w, g.txt_d, g.txt_l][l.pick_idx]} {Number(l.odds).toFixed(2)}</span>
+              <ClvTag buy={l.model_prob} close={closingProb(g, l.pick_idx)} started={new Date(g.game_ts).getTime() <= Date.now()} />
               <span className="ml-auto font-mono text-[10px] text-sub">{g.result_score || fmtTs(g.game_ts)}</span>
             </li>
           );
@@ -250,16 +265,18 @@ export default function MyBets({ bets, botBets = null }) {
 
       {botBets && (bets.length > 0 || bots.length > 0) && <CompareTable mine={sum} bot={botSum} botOn={botOnSum} botOff={botOffSum} showRounds={round === 'all'} />}
 
-      {bots.length > 0 && (
+      {(bets.length > 0 || bots.length > 0) && (
         <div className="mt-6 flex gap-1 rounded-lg bg-paper p-1 text-xs font-semibold" role="tablist">
-          {[['mine', `내 배팅 ${shown.length}`], ['bot', `Claude 배팅 ${botShown.length}`]].map(([k, label]) => (
+          {[['mine', `내 배팅 ${shown.length}`], ...(bots.length ? [['bot', `Claude 배팅 ${botShown.length}`]] : []), ['review', '복기']].map(([k, label]) => (
             <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)}
               className={`flex-1 rounded-md px-3 py-1.5 ${view === k ? 'bg-card text-ink shadow-sm' : 'text-sub hover:text-ink'}`}>{label}</button>
           ))}
         </div>
       )}
 
-      {view === 'bot' && bots.length > 0 ? (
+      {view === 'review' ? (
+        <ReviewPanel mine={shown} bot={botShown} botAll={bots} />
+      ) : view === 'bot' && bots.length > 0 ? (
         <section className="mt-4 space-y-3">
           {botShown.length === 0 && <div className="rounded-xl border border-line bg-card p-6 text-center text-sm text-sub">이 회차에는 아직 Claude가 산 슬립이 없습니다. (기준 미달이거나 예산이 아직 풀리지 않음)</div>}
           {botShown.map((b) => <BetCard key={b.id} bet={b} readOnly copied={mySigs.has(slipSignature(b.legs))} />)}

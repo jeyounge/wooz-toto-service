@@ -131,10 +131,26 @@ export async function getMyProtoBets() {
     .select(`id, round_id, stake, total_odds, model_prob, payout_actual, note, is_public, placed_ts,
       round:${TABLES.protoRounds}(gm_ts),
       legs:${TABLES.protoBetLegs}(id, game_id, pick_idx, odds, model_prob,
-        game:${TABLES.protoGames}(match_seq, sport_code, league_short, league, home, away, game_ts, bet_type_id, bet_type, bet_name, handi, txt_w, txt_d, txt_l, result_idx, result_score))`)
+        game:${TABLES.protoGames}(match_seq, sport_code, league_short, league, home, away, game_ts, bet_type_id, bet_type, bet_name, handi, txt_w, txt_d, txt_l, result_idx, result_score,
+          preds:${TABLES.protoPreds}(model_version, p_w, p_d, p_l, prob_source)))`)
     .eq('user_id', user.id).order('placed_ts', { ascending: false }).limit(2000);
   if (error) throw new Error(`getMyProtoBets: ${error.message}`);
-  return { user: { id: user.id, email: user.email }, bets: (data || []).map((b) => ({ ...b, round_gm_ts: b.round?.gm_ts ?? null })) };
+  return { user: { id: user.id, email: user.email }, bets: (data || []).map((b) => ({ ...withLegPreds(b), round_gm_ts: b.round?.gm_ts ?? null })) };
+}
+
+/**
+ * 레그 게임에 마감 확률(킥오프 직전 마지막 예측, 이 모델 버전) → game.pred. 복기의 '산 뒤 마감까지 확률 변화'용.
+ * proto_preds는 킥오프 후 갱신하지 않으므로 이 값이 곧 마감 확률이다.
+ */
+function withLegPreds(b) {
+  return {
+    ...b,
+    legs: (b.legs || []).map((l) => {
+      if (!l.game) return l;
+      const { preds, ...g } = l.game;
+      return { ...l, game: { ...g, pred: (preds || []).find((p) => p.model_version === MODEL_VERSION) || null } };
+    }),
+  };
 }
 
 /**
@@ -147,8 +163,9 @@ export async function getBotProtoBets() {
     .select(`id, bot, round_id, stake, total_odds, model_prob, reason, placed_ts,
       round:${TABLES.protoRounds}(gm_ts),
       legs:${TABLES.protoBotBetLegs}(id, game_id, pick_idx, odds, model_prob,
-        game:${TABLES.protoGames}(match_seq, sport_code, league_short, league, home, away, game_ts, bet_type_id, bet_type, bet_name, handi, txt_w, txt_d, txt_l, result_idx, result_score))`)
+        game:${TABLES.protoGames}(match_seq, sport_code, league_short, league, home, away, game_ts, bet_type_id, bet_type, bet_name, handi, txt_w, txt_d, txt_l, result_idx, result_score,
+          preds:${TABLES.protoPreds}(model_version, p_w, p_d, p_l, prob_source)))`)
     .order('placed_ts', { ascending: false }).limit(2000);
   if (error) return null;
-  return (data || []).map((b) => { const { summary, deep } = parseDeepReason(b.reason); return { ...b, reason: summary, payout_actual: null, note: summary, deep, round_gm_ts: b.round?.gm_ts ?? null }; });
+  return (data || []).map((b) => { const { summary, deep } = parseDeepReason(b.reason); return { ...withLegPreds(b), reason: summary, payout_actual: null, note: summary, deep, round_gm_ts: b.round?.gm_ts ?? null }; });
 }

@@ -158,12 +158,16 @@ test('typeLabel: 전반전 마켓 구분', async () => {
   assert.equal(isFirstHalf({}), false);
 });
 
-test('1골 핸디 분할(스프레드 없음): 강팀 1골 차 비율은 실측식 oneGoalShare (국내 비율 아님)', async () => {
-  const { oneGoalShare } = await import('../src/lib/proto/predict.js');
+test('1골 핸디 분할(스프레드 없음): 강팀 1골 차 비율 = 실측식과 국내 비율 반반 (2026-12-20 복기)', async () => {
+  const { oneGoalShare, oneGoalShareBlend } = await import('../src/lib/proto/predict.js');
   close(oneGoalShare(0.5), 0.575); close(oneGoalShare(0.9), 0.25); close(oneGoalShare(0.2), 0.75);
+  close(oneGoalShareBlend(0.6, 0.4), (0.49 + 0.4) / 2);
+  close(oneGoalShareBlend(0.6, null), 0.49); // 국내 비율이 없으면 실측식만
   const ext = { p1x2: [0.6, 0.24, 0.16] };
-  const m = externalProbs({ bet_type_id: '4', handi: -1 }, ext, [0.7, 0.2, 0.1]); // 국내 비율이면 1골 차 0.6×0.22
-  close(m.p[1], 0.6 * 0.49); close(m.p[0], 0.6 * 0.51); close(m.p[2], 0.4);
+  // 국내 [0.7,0.2,0.1] → 홈 이김 중 딱 1골 = 0.2/0.9 = 0.222, 실측식 0.49 → 반반 0.356
+  const r = (0.49 + 0.2 / 0.9) / 2;
+  const m = externalProbs({ bet_type_id: '4', handi: -1 }, ext, [0.7, 0.2, 0.1]);
+  close(m.p[1], 0.6 * r); close(m.p[0], 0.6 * (1 - r)); close(m.p[2], 0.4); // 홈 못 이김은 해외 그대로(정확)
   const p = externalProbs({ bet_type_id: '4', handi: 1 }, { p1x2: [0.16, 0.24, 0.6] }, [0.1, 0.2, 0.7]);
-  close(p.p[1], 0.6 * 0.49); close(p.p[2], 0.6 * 0.51); close(p.p[0], 0.4);
+  close(p.p[1], 0.6 * r); close(p.p[2], 0.6 * (1 - r)); close(p.p[0], 0.4);
 });

@@ -4,7 +4,7 @@
  * 토토 승무패 분석에서 검증한 원칙을 그대로 옮긴다.
  *  - 확률 우선순위: 해외 배당 디빅 > 국내 배당 디빅 (배당은 가격, 구매 쏠림은 아님)
  *  - 1골 핸디는 해외 승무패만으로 정확히 계산된다: 홈 -1 '패' = 홈 못 이김(무+원정승), 홈 +1 '승' = 홈 안 짐(홈승+무)
- *    2골 차 확률은 해외 ±1.5 스프레드가 있을 때만 쓰고, 없으면 실측식 oneGoalShare로 나눈다
+ *    2골 차 확률은 해외 ±1.5 스프레드가 있을 때만 쓰고, 없으면 실측식 oneGoalShare와 국내 배당 비율을 반반 섞어 나눈다(2026-12-20 복기)
  *    (2026-12-08: 국내 배당 비율은 '강팀 딱 1골 차 승'을 평균 8%p 과소평가 — 축구 ±1 핸디 강팀 승 244건 실측 51.6% vs 국내 43.6%).
  *  - 국내 과열 정배(구매 비중 - 확률 ≥ 15%p)는 붕괴 위험 플래그 (토토 최근 사례: 격차 ≥16%p 정배 6개 중 4개 붕괴)
  *  - 적중 예측(pick) = 최고 확률, 가치 픽(value) = 국내배당 × 확률 최고 (확률 20% 이상만)
@@ -78,13 +78,31 @@ export function basketballProbs(g, ext) {
 const norm = (p) => { const s = p[0] + p[1] + p[2]; return s > 0 ? p.map((x) => x / s) : p; };
 
 /**
- * 강팀이 이겼을 때 '딱 1골 차'일 비율 (축구 정수핸디 ±1, 스프레드 없을 때).
+ * 강팀이 이겼을 때 '딱 1골 차'일 비율 — 실측식 부분 (축구 정수핸디 ±1, 스프레드 없을 때).
  * 140~145회차 축구 ±1 핸디 강팀 승 244건 실측: 강팀 승 확률 <45% → 68%, 45~55% → 56%, 55~65% → 47%, 65%+ → 36%.
  * 앞쪽 절반 회차로 맞춘 식(1.00 - 0.85·p)이 뒤쪽 절반에서 국내 배당 비율보다 잘 맞았다(로그우도 -91.8 vs -94.9).
+ * 단 2026-12-20 베타 복기에서 146~150회차(식을 만든 뒤 처음 보는 208경기)는 1골 차 비율이 43.8%로 내려가 이 식이 가장 나빴다
+ * (로그손실 0.9927 vs 국내 비율 0.9791, 기대값 0.94↑ 선택지 216건 회수 83%). 그래서 지금은 oneGoalShareBlend로 반만 쓴다.
  * @param {number} pStrong 강팀 승 확률(1X2)
  */
 export function oneGoalShare(pStrong) {
   return Math.min(0.75, Math.max(0.25, 1 - 0.85 * pStrong));
+}
+
+/** 1골 차 비율에서 국내 배당 비율의 비중 (2026-12-20 베타 복기) */
+export const ONE_GOAL_DOM_WEIGHT = 0.5;
+
+/**
+ * 실제로 쓰는 1골 차 비율 = (실측식 + 국내 배당 비율) / 2.  (2026-12-20, 1차 베타 복기 · Claude 배팅 v9)
+ * 140~150회차 604경기: 로그손실 반반 1.0102 < 실측식 1.0110 < 국내 비율 1.0148, 두 기간(140~145 · 146~150) 모두 2등 이내.
+ * 기대값 0.94↑로 잡히는 선택지가 633건 → 264건으로 줄고 그 회수율은 95% → 102%. 한쪽 기간에 맞춘 식을 그대로 믿지 않는다.
+ * @param {number} pStrong 강팀 승 확률(1X2)
+ * @param {number|null} domShare 국내 배당이 말하는 1골 차 비율(강팀 이김 중 '딱 1골'). 없으면 실측식만.
+ */
+export function oneGoalShareBlend(pStrong, domShare = null) {
+  const f = oneGoalShare(pStrong);
+  if (!(domShare > 0 && domShare < 1)) return f;
+  return (1 - ONE_GOAL_DOM_WEIGHT) * f + ONE_GOAL_DOM_WEIGHT * domShare;
 }
 
 /**
@@ -112,13 +130,15 @@ export function externalProbs(g, ext, dom) {
   if (t === '4' && h === -1) {
     const pL = D + A; // 홈 못 이김 (정확)
     if (home2 != null) return { p: [home2, Math.max(H - home2, 0), pL], source: 'espn_spread' };
-    const r1 = oneGoalShare(H); // 1골 차 비율 (실측식)
+    const dShare = dom && dom[0] + dom[1] > 0 ? dom[1] / (dom[0] + dom[1]) : null; // 국내: 홈 이김 중 딱 1골
+    const r1 = oneGoalShareBlend(H, dShare); // 1골 차 비율 (실측식·국내 반반)
     return { p: [H * (1 - r1), H * r1, pL], source: 'espn' };
   }
   if (t === '4' && h === 1) {
     const pW = H + D; // 홈 안 짐 (정확)
     if (away2 != null) return { p: [pW, Math.max(A - away2, 0), away2], source: 'espn_spread' };
-    const r1 = oneGoalShare(A); // 1골 차 비율 (실측식)
+    const dShare = dom && dom[1] + dom[2] > 0 ? dom[1] / (dom[1] + dom[2]) : null; // 국내: 원정 이김 중 딱 1골
+    const r1 = oneGoalShareBlend(A, dShare); // 1골 차 비율 (실측식·국내 반반)
     return { p: [pW, A * r1, A * (1 - r1)], source: 'espn' };
   }
   return null;
