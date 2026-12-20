@@ -8,6 +8,7 @@
 //   DEEP_SCAN_MAX=4: 살 후보 외에 미리 분석할 새 경기 수(구매 마감 6시간 전부터 EV 상위, 배치당). 분석만 한 경기도 proto_deep에 남는다. 3시간 지난 분석은 살 슬립에 들 때만 다시 한다(사용량 절약).
 //   텔레그램: .env.local TELEGRAM_BOT_TOKEN · TELEGRAM_CHAT_ID 가 있으면 배팅·구매 마감 리마인더·분석·결과·실패·로그인 만료를 알린다(NOTIFY=0 이면 끔).
 //   BOT_REQUEST="UCL 예외" 이면 요청 칸: 회차 예산과 별도로 BOT_REQUEST_STAKE(기본 1만원) 한 장, BOT_REQUEST_LEGS(기본 3-4)폴, '요청 · …' 표시.
+//   BOT_REQUEST_RULES=normal 을 더하면 요청 칸도 일반 칸 기준(2~4폴·조합 2~6배·레그당 EV 0.94 등)으로 고른다(예산·구매 창만 예외).
 //   BOT_POOL=offline|online 이면 그 칸만 산다(기본 둘 다. 오프라인 칸은 금·토·일만 열림). BOT_DRY=1 이면 살 슬립을 로그로만 보여 주고 저장하지 않는다(BOT_NOW=2026-12-12T21:05+09:00 으로 그 시각 배치 시뮬레이션).
 // 원칙: 예측은 킥오프 전까지만 갱신하고 킥오프 후에는 동결 → 적중률이 사후 보정 없이 기록된다.
 import { readFileSync, appendFileSync, mkdirSync, writeFileSync, unlinkSync, statSync } from 'fs';
@@ -361,6 +362,9 @@ function requestPolicy() {
   const label = process.env.BOT_REQUEST;
   if (!label) return BOT_POLICY;
   const stake = Number(process.env.BOT_REQUEST_STAKE || 10000);
+  // BOT_REQUEST_RULES=normal: 예산(회차 10만원 밖)·구매 창만 예외, 고르는 기준은 일반 칸(현재 BOT_ID 규칙) 그대로
+  // — 회차 예산이 이미 찬 뒤 새 규칙의 첫 비교 슬립을 살 때 (2026-12-20 v9 첫 배팅)
+  if (process.env.BOT_REQUEST_RULES === 'normal') return { ...BOT_POLICY, tag: `요청 · ${label}`, fullCap: true, budget: stake };
   const [minLegs, maxLegs] = String(process.env.BOT_REQUEST_LEGS || '3-4').split('-').map(Number);
   const M = { label: `${minLegs}~${maxLegs || minLegs}폴`, stake, oddsMin: Number(process.env.BOT_REQUEST_ODDS_MIN || 3), oddsMax: Number(process.env.BOT_REQUEST_ODDS_MAX || 15), minProb: 0.05 };
   return { ...BOT_POLICY, tag: `요청 · ${label}`, fullCap: true, budget: stake, minLegs, maxLegs: maxLegs || minLegs, minEv: Number(process.env.BOT_REQUEST_MIN_EV || 0.7), minGeoEv: null, multiLegMinProb: 0,
