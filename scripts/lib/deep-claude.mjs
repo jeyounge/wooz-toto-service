@@ -25,7 +25,7 @@ export const matchKey = (g) => `${g.home}|${g.away}|${new Date(g.game_ts).getTim
 function buildPrompt(groups) {
   const lines = groups.map((m, n) => {
     const h = m.game;
-    const legs = m.legs.map((l) => `    - game_id ${l.game.id}, pick_idx ${l.pick_idx}: ${legMeaning(l.game, l.pick_idx)} | 국내배당 ${l.odds} | 배당 기준 확률 ${(l.prob * 100).toFixed(1)}%`).join('\n');
+    const legs = m.legs.map((l) => `    - game_id ${l.game.id}, pick_idx ${l.pick_idx}: ${legMeaning(l.game, l.pick_idx)} | 국내배당 ${l.odds} | 배당 기준 확률 ${(l.prob * 100).toFixed(1)}%${l.main ? ' | [메인 라인 정배]' : ''}`).join('\n');
     return `${n + 1}. [${h.league_short || h.league || ''}] ${h.home} vs ${h.away} (킥오프 KST ${kst(h.game_ts)}, key: ${m.key})\n${legs}`;
   }).join('\n');
   return `너는 스포츠 경기 분석가다. 아래는 배당으로 1차 선정한 프로토 승부식 후보 레그다. 경기마다 웹 검색으로 다음을 확인하고 비교하라:
@@ -35,6 +35,7 @@ function buildPrompt(groups) {
 - delta는 확률 보정치(소수, -0.08 ~ +0.08). 불리는 0 이하, 유리는 0 이상.
 - 확인하지 못한 항목은 "정보 부족"이라고 쓴다. 추측을 사실처럼 쓰지 않는다. 각 항목은 한국어 한두 문장.
 - 출처 URL을 경기마다 1~4개 남긴다.
+- [메인 라인 정배] 표시 레그는 확률이 높은 쪽(정배)이다. 정배가 깨질 위험을 따로 점검하라: 핵심 선수 확정 결장(당일 발표 포함), 백투백·휴식일 차이, 로테이션 예고(컵대회·유럽대항전 사이), 동기 차이(순위·진출 확정, 탈락 확정), 최근 경기 급락, 해외 배당·라인이 정배 반대쪽으로 움직였는지. 그런 위험이 있고 배당에 아직 덜 반영됐다고 볼 근거가 있으면 불리, 정배 쪽에 배당이 놓친 확정 사실이 있으면 유리, 아니면 중립.
 
 후보:
 ${lines}
@@ -126,7 +127,7 @@ export async function deepAnalyze(gmTs, legs, { now = Date.now(), log } = {}) {
         derby: m.derby || '정보 부족', h2h: m.h2h || '정보 부족', summary: m.summary || '', sources: (m.sources || []).filter((u) => /^https?:\/\//.test(u)).slice(0, 4),
         legs: (m.legs || []).map((v) => {
           const src = want.legs.find((l) => l.game.id === Number(v.game_id) && l.pick_idx === Number(v.pick_idx));
-          return { game_id: Number(v.game_id), pick_idx: Number(v.pick_idx), ...normVerdict(v), odds: src?.odds ?? null, prob: src?.prob ?? null };
+          return { game_id: Number(v.game_id), pick_idx: Number(v.pick_idx), ...normVerdict(v), odds: src?.odds ?? null, prob: src?.prob ?? null, ...(src?.main ? { main: true } : {}) };
         }),
       };
       fresh_.add(want.key);

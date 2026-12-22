@@ -8,6 +8,7 @@
  */
 import { isHit } from './predict.js';
 import { betGroup, isFirstHalf } from './accuracy.js';
+import { mainLineLeg } from './mainline.js';
 
 const odds3 = (g) => [g.odds_w, g.odds_d, g.odds_l].map((o) => (o == null ? 0 : Number(o)));
 const probs3 = (p) => [p.p_w, p.p_d, p.p_l].map(Number);
@@ -35,6 +36,8 @@ export const STRATEGIES = {
   '국내과열 픽 반대(차선)': (g) => contrarianIdx(g),
   '국내과열 픽 그대로': (g, p) => ((p.flags || []).includes('국내과열') ? p.pick_idx : null),
   '홀짝·언오버 제외 예측픽': (g, p) => (['ou', 'oe'].includes(betGroup(g.bet_type_id)) ? null : p.pick_idx),
+  // 메인 라인(mainline.js, 2026-12-22): 정배 · 배당 1.35~2.10 · 기대값 0.90+ · 해외 확률. 확정 경기 백테스트 729건 회수 0.996
+  '메인 라인 · 정배 EV≥0.90 · 1.35~2.10': (g, p) => mainLineLeg({ ...g, pred: p })?.pick_idx ?? null,
 };
 
 const BUCKETS = [[0, 0.4], [0.4, 0.5], [0.5, 0.6], [0.6, 0.7], [0.7, 0.8], [0.8, 1.01]];

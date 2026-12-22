@@ -66,9 +66,9 @@ export function applyDeep(games, verdicts) {
 
 /**
  * 캐시(경기별 분석) → proto_deep 행. bought = 이 회차 Claude 슬립에 든 'game_id:pick_idx' 집합.
- * 이 회차 게임(gameIds)의 레그만 만든다.
+ * 이 회차 게임(gameIds)의 레그만 만든다. mainBot을 주면 메인 라인 후보로 분석한 레그(cache legs[].main)는 그 bot으로 남긴다.
  */
-export function deepRows(cache, { roundId, gameIds, bought, bot }) {
+export function deepRows(cache, { roundId, gameIds, bought, bot, mainBot = null }) {
   const rows = [];
   for (const m of Object.values(cache || {})) {
     const { legs = [], ts, key, ...match } = m;
@@ -77,7 +77,7 @@ export function deepRows(cache, { roundId, gameIds, bought, bot }) {
       rows.push({
         round_id: roundId, game_id: v.game_id, pick_idx: v.pick_idx, odds: v.odds ?? null, model_prob: v.prob ?? null,
         stance: v.stance, delta: v.delta || 0, why: v.why || null, match: { key, ...match },
-        bought: bought.has(legKey(v.game_id, v.pick_idx)), bot, analyzed_ts: new Date(ts || Date.now()).toISOString(),
+        bought: bought.has(legKey(v.game_id, v.pick_idx)), bot: v.main && mainBot ? mainBot : bot, analyzed_ts: new Date(ts || Date.now()).toISOString(),
       });
     }
   }

@@ -6,6 +6,7 @@ import ResponsibleNotice from '@/components/ResponsibleNotice';
 import { settleBet, summarizeBets, slipSignature, copyState, COPY_STAKE_DEFAULT } from '@/lib/proto/bets';
 import { deleteProtoBet, setProtoBetPayout, copyBotBet } from '@/app/proto/actions';
 import { BOT_RULES_TEXT, isOfflineBet } from '@/lib/proto/bot';
+import { MAIN_RULES_TEXT, isMainBet } from '@/lib/proto/mainline';
 import DeepPanel, { DEEP_MARK, DEEP_TEXT, DEEP_BG } from './DeepPanel';
 import ReviewPanel from './ReviewPanel';
 import { closingProb } from '@/lib/proto/review';
@@ -117,6 +118,7 @@ function BetCard({ bet, readOnly = false, copied = null }) {
         <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>{st.label}</span>
         <Link href={`/proto/${bet.round_gm_ts}`} className="font-mono text-[11px] text-sub hover:text-pine">{roundLabel(bet.round_gm_ts)}</Link>
         {bet.deep && <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${DEEP_BG} ${DEEP_TEXT}`} title="Claude가 최근 경기·뉴스·결장자 등을 심층분석한 기록. v7~v8은 분석으로 확률을 보정해 샀고, v9부터는 기록만 하고 배당 기준으로 삼">{DEEP_MARK} 심층분석</span>}
+        {readOnly && isMainBet(bet) && <span className="rounded bg-pine/10 px-1.5 py-0.5 text-[11px] font-semibold text-pine" title="정배 · 배당 1.35~2.10 · 기대값 0.90 이상 · 해외 배당 게임 2폴 (Claude v9와 따로 기록)">메인 라인</span>}
         {readOnly && isOfflineBet(bet) && <span className="rounded bg-draw/10 px-1.5 py-0.5 text-[11px] font-semibold text-draw" title="주말 온라인 한도(10만원)를 넘는 몫 — 판매점 구매로 기록">오프라인 구매</span>}
         <span className="font-mono text-xs tabular-nums text-ink">{bet.legs.length}게임 · 배당 {Number(bet.total_odds).toFixed(2)} · {won(bet.stake)}</span>
         {ev != null && <span className={`font-mono text-[10px] ${ev >= 1 ? 'text-pine' : 'text-sub'}`} title="구매 시점 모델 확률 × 배당">기대 {ev.toFixed(2)} · 모델 {pct(Number(bet.model_prob), 0)}</span>}
@@ -170,9 +172,10 @@ function BetCard({ bet, readOnly = false, copied = null }) {
 }
 
 /** 나 vs Claude: 같은 회차 필터로 나란히 */
-function CompareTable({ mine, bot, botOn, botOff, showRounds }) {
-  // 주말 오프라인 칸(+10만원)이 있으면 Claude를 온라인/오프라인으로 나눠 보여 준다 — 같은 10만원 한도로 비교하려면 온라인 줄
-  const rows = [['나', mine.total], ['Claude', bot.total], ...(botOff.total.n ? [['└ 온라인', botOn.total], ['└ 오프라인(주말)', botOff.total]] : [])];
+function CompareTable({ mine, bot, botOn, botOff, botMain, showRounds }) {
+  // 주말 오프라인 칸(+10만원)·메인 라인(정배 2폴, 12/22~)이 있으면 Claude를 칸별로 나눠 보여 준다 — 같은 10만원 한도로 비교하려면 온라인 줄
+  const split = botOff.total.n || botMain.total.n;
+  const rows = [['나', mine.total], ['Claude', bot.total], ...(split ? [['└ 온라인(v9)', botOn.total], ...(botOff.total.n ? [['└ 오프라인(주말)', botOff.total]] : []), ...(botMain.total.n ? [['└ 메인 라인(정배)', botMain.total]] : [])] : [])];
   const roundKeys = [...new Set([...mine.byRound, ...bot.byRound].map((r) => r.key))].sort((a, b) => Number(b) - Number(a));
   const mOf = new Map(mine.byRound.map((r) => [r.key, r])), bOf = new Map(bot.byRound.map((r) => [r.key, r]));
   const tone = (x) => (x > 0 ? 'text-pine' : x < 0 ? 'text-away' : '');
@@ -182,6 +185,7 @@ function CompareTable({ mine, bot, botOn, botOff, showRounds }) {
       <div>
         <div className="text-xs font-semibold text-ink">나 vs Claude</div>
         <p className="mt-0.5 text-[11px] text-sub">{BOT_RULES_TEXT}</p>
+        <p className="mt-1 text-[11px] text-sub"><b className="text-pine">메인 라인</b> · {MAIN_RULES_TEXT}</p>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[560px] text-xs">
@@ -238,7 +242,8 @@ export default function MyBets({ bets, botBets = null }) {
   const botShown = useMemo(() => (round === 'all' ? bots : bots.filter((b) => String(b.round_gm_ts) === String(round))), [bots, round]);
   const sum = useMemo(() => summarizeBets(shown), [shown]);
   const botSum = useMemo(() => summarizeBets(botShown), [botShown]);
-  const botOnSum = useMemo(() => summarizeBets(botShown.filter((b) => !isOfflineBet(b))), [botShown]);
+  const botOnSum = useMemo(() => summarizeBets(botShown.filter((b) => !isOfflineBet(b) && !isMainBet(b))), [botShown]);
+  const botMainSum = useMemo(() => summarizeBets(botShown.filter(isMainBet)), [botShown]);
   const botOffSum = useMemo(() => summarizeBets(botShown.filter(isOfflineBet)), [botShown]);
   const t = sum.total;
   // 내 배팅 조합 서명 — Claude 슬립과 같은 조합이 이미 있으면 '담음' 표시 (게임 id가 회차별이라 회차 구분 불필요)
@@ -263,7 +268,7 @@ export default function MyBets({ bets, botBets = null }) {
       </div>
       <div className="mt-4"><ResponsibleNotice variant="inline" /></div>
 
-      {botBets && (bets.length > 0 || bots.length > 0) && <CompareTable mine={sum} bot={botSum} botOn={botOnSum} botOff={botOffSum} showRounds={round === 'all'} />}
+      {botBets && (bets.length > 0 || bots.length > 0) && <CompareTable mine={sum} bot={botSum} botOn={botOnSum} botOff={botOffSum} botMain={botMainSum} showRounds={round === 'all'} />}
 
       {(bets.length > 0 || bots.length > 0) && (
         <div className="mt-6 flex gap-1 rounded-lg bg-paper p-1 text-xs font-semibold" role="tablist">

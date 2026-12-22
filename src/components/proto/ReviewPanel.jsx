@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import { reviewBets, reviewInsights } from '@/lib/proto/review';
 import { slipSignature } from '@/lib/proto/bets';
+import { isMainBet } from '@/lib/proto/mainline';
 
 const signed = (x) => (x == null ? '-' : `${x > 0 ? '+' : ''}${Math.round(x).toLocaleString('ko-KR')}원`);
 const pct = (x, d = 0) => (x == null ? '-' : `${(x * 100).toFixed(d)}%`);
@@ -105,14 +106,16 @@ export default function ReviewPanel({ mine, bot, botAll }) {
   const botLegKeys = useMemo(() => new Set(botAll.flatMap((b) => (b.legs || []).map((l) => `${Number(l.game_id)}:${Number(l.pick_idx)}`))), [botAll]);
   const rMine = useMemo(() => reviewBets(mine, { botSigs, botLegKeys }), [mine, botSigs, botLegKeys]);
   const rBot = useMemo(() => reviewBets(bot), [bot]);
-  const r = who === 'mine' ? rMine : rBot;
-  const name = who === 'mine' ? '나' : 'Claude';
+  const mainBets = useMemo(() => bot.filter(isMainBet), [bot]);
+  const rMain = useMemo(() => reviewBets(mainBets), [mainBets]);
+  const r = who === 'mine' ? rMine : who === 'main' ? rMain : rBot;
+  const name = who === 'mine' ? '나' : who === 'main' ? 'Claude 메인 라인' : 'Claude';
   const lines = reviewInsights(r, name);
 
   return (
     <section className="mt-4 space-y-4">
       <div className="flex gap-1 rounded-lg bg-paper p-1 text-xs font-semibold">
-        {[['mine', `나 ${mine.length}장`], ['bot', `Claude ${bot.length}장`]].map(([k, label]) => (
+        {[['mine', `나 ${mine.length}장`], ['bot', `Claude ${bot.length}장`], ...(mainBets.length ? [['main', `└ 메인 라인 ${mainBets.length}장`]] : [])].map(([k, label]) => (
           <button key={k} onClick={() => setWho(k)} aria-pressed={who === k}
             className={`flex-1 rounded-md px-3 py-1.5 ${who === k ? 'bg-card text-ink shadow-sm' : 'text-sub hover:text-ink'}`}>{label}</button>
         ))}

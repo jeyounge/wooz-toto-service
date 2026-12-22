@@ -6,6 +6,7 @@ import { BET_GROUPS, roundSummary, typeLabel } from '@/lib/proto/accuracy';
 import { TAGS, VERDICTS, verdictOf, roundRetro } from '@/lib/proto/retro';
 import BetSlip from '@/components/proto/BetSlip';
 import { recommendCombos } from '@/lib/proto/combos';
+import { mainLineLeg, mainLineLegs, mainLinePairs, mainDeadline, MAIN_POLICY } from '@/lib/proto/mainline';
 import { contrarianIdx } from '@/lib/proto/analysis';
 import DeepPanel, { DEEP_MARK, DEEP_TEXT, SKIP_MARK, SKIP_TEXT } from './DeepPanel';
 import DeepStats from './DeepStats';
@@ -21,6 +22,7 @@ const FILTERS = [
   { id: 'value', label: '가치(EV≥1)', test: (g) => g.pred?.flags?.includes('가치') },
   // 국내 배당 디빅만으로 만든 확률은 모든 선택지 EV가 같아(=환급률) 가치 판단이 안 된다 → 해외 확률이 있는 것만 후보
   { id: 'contra', label: '과열 반대(실험)', test: (g) => contrarianIdx(g) != null },
+  { id: 'main', label: '메인 라인 정배', test: (g) => g.result_idx == null && !!mainLineLeg(g) },
   { id: 'cand', label: '배팅 후보', test: (g) => g.pred && g.pred.prob_source !== 'domestic' && Number(g.pred.value_ev) >= 1.02 },
   { id: 'ext', label: '해외배당', test: (g) => g.pred && g.pred.prob_source !== 'domestic' },
   { id: 'settled', label: '결과확정', test: (g) => g.result_idx != null },
@@ -222,6 +224,72 @@ function RetroPanel({ scoped, scopeLabel }) {
         </>
       )}
       <p className="mt-2 text-[11px] text-sub">규칙 기반 자동 분류. 변수 = 막판골·PK·퇴장·내용 우세·기회 무산(해외 리그 축구는 ESPN 경기 기록으로 확인), 근소 = 기준선 1골(농구 3점) 이내·확률 55% 미만 픽. 나머지가 판단 실패 — 다음 규칙 개선은 여기서 찾습니다.</p>
+    </section>
+  );
+}
+
+/**
+ * 메인 라인 후보 (mainline.js): 정배 · 배당 1.35~2.10 · 기대값 0.90+ · 해외 확률. 경기당 1개, 2폴 2.2~3.6배.
+ * 심층분석 판정이 있으면 같이 보여 준다(Claude가 산 레그 ◈ / 분석만 한 레그 ◇).
+ */
+function MainLinePanel({ games, round, onLoad }) {
+  const [now] = useState(() => Date.now());
+  const legs = useMemo(() => mainLineLegs(games, { now }), [games, now]);
+  const pairs = useMemo(() => {
+    const used = new Map(); const out = [];
+    for (const p of mainLinePairs(legs)) { // 한 레그는 상위 목록에 2번까지
+      if (p.legs.some((l) => (used.get(l.key) || 0) >= 2)) continue;
+      out.push(p); p.legs.forEach((l) => used.set(l.key, (used.get(l.key) || 0) + 1));
+      if (out.length >= 5) break;
+    }
+    return out;
+  }, [legs]);
+  const legTxt = (l) => [l.game.txt_w, l.game.txt_d, l.game.txt_l][l.pick_idx];
+  const verdict = (l) => l.game.deep?.picks?.find((x) => x.pick_idx === l.pick_idx) || l.game.deepSkip?.picks?.find((x) => x.pick_idx === l.pick_idx) || null;
+  const STANCE_CLS = { 유리: 'bg-pine/10 text-pine', 중립: 'bg-paper text-sub', 불리: 'bg-away/10 text-away' };
+  const hm = (t) => new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(t));
+  const Leg = ({ l }) => {
+    const v = verdict(l);
+    return (
+      <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="rounded bg-card px-1.5 font-mono text-[10px] text-sub">{l.game.league_short || l.game.league}</span>
+        <span className="text-ink">{l.game.home} vs {l.game.away}</span>
+        <span className="text-sub">{typeLabel(l.game)}{handiLabel(l.game)}</span>
+        <b className="text-ink">{legTxt(l)} {l.odds.toFixed(2)}</b>
+        <span className="font-mono text-[10px] text-sub">확률 {pct(l.prob)} · 기대 {l.ev.toFixed(2)} · 마감 {hm(mainDeadline(l.game.game_ts, round?.sale_end_ts))}</span>
+        {v && <span className={`rounded px-1.5 font-mono text-[10px] ${STANCE_CLS[v.stance] || ''}`} title={v.why}>심층 {v.stance}</span>}
+      </li>
+    );
+  };
+  return (
+    <section className="mt-4 rounded-xl border border-pine/30 bg-card p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-display text-base font-bold text-ink">메인 라인 후보 <span className="font-mono text-xs font-normal text-sub">정배 {legs.length}경기</span></h2>
+        <span className="font-mono text-[10px] text-sub">정배 · 배당 {MAIN_POLICY.legOddsMin}~{MAIN_POLICY.legOddsMax.toFixed(2)} · 기대값 {MAIN_POLICY.minEv.toFixed(2)}+ · 해외 배당</span>
+      </div>
+      {!legs.length ? (
+        <p className="mt-2 text-sm text-sub">지금 남은 경기 중 기준을 넘는 정배가 없습니다. 기대값 0.90 미만 정배는 확정 경기 기준 1만원당 7,900~8,400원만 돌아왔습니다.</p>
+      ) : (
+        <>
+          <ul className="mt-3 space-y-1 rounded-lg bg-paper p-3 text-xs">{legs.map((l) => <Leg key={l.game.id} l={l} />)}</ul>
+          {pairs.length > 0 && (
+            <ul className="mt-3 space-y-2">
+              {pairs.map((c, n) => (
+                <li key={n} className="rounded-lg bg-paper p-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+                    <span className="text-ink">2폴 배당 <b>{c.odds.toFixed(1)}</b></span>
+                    <span className="text-sub">적중확률 <b className="text-ink">{pct(c.prob, 1)}</b></span>
+                    <span className={c.ev >= 1 ? 'text-pine' : 'text-sub'}>기대 회수율 <b>{c.ev.toFixed(2)}</b></span>
+                    <button onClick={() => onLoad(c.legs)} className="ml-auto rounded-full border border-pine px-3 py-0.5 font-sans text-[11px] font-semibold text-pine hover:bg-pine hover:text-white">슬립에 담기</button>
+                  </div>
+                  <ul className="mt-1.5 space-y-0.5 text-xs">{c.legs.map((l) => <Leg key={l.game.id} l={l} />)}</ul>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      <p className="mt-2 text-[11px] text-sub">확정 4,155경기 백테스트에서 이 기준의 정배는 적중 58%, 1만원당 약 1만원이 돌아왔습니다(2폴도 약 1만원). 본전 근처라는 뜻이지 수익 보장이 아니며, 표본이 쌓이기 전까지는 운의 영향이 큽니다. 마감 = 게임 마감과 회차 발매 마감 중 이른 쪽.</p>
     </section>
   );
 }
@@ -468,6 +536,8 @@ export default function ProtoBoard({ round, games, rounds, accuracy, deepStats }
         scoped={inLeague}
         scopeLabel={scopeLabel}
       />
+
+      <MainLinePanel games={games} round={round} onLoad={(legs) => setSlip(legs.map((l) => ({ game: l.game, pick_idx: l.pick_idx, odds: l.odds })))} />
 
       <ComboPanel games={games} onLoad={(legs) => setSlip(legs.map((l) => ({ game: l.game, pick_idx: l.pick_idx, odds: l.odds })))} />
 
